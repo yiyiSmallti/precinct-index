@@ -1,0 +1,17 @@
+{
+  "name": "@precinct/index",
+  "version": "0.1.0",
+  "description": "Precinct series · Alcove's built-in Index runtime",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "precinct-index": "./bin.js"
+  },
+  "files": [
+    "bin.js",
+    "lib"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}
