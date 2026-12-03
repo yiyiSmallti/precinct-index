@@ -1,6 +1,6 @@
 # precinct-index 可能失败的方式清单（编码前列出）
 
-1. **组织工作区越权启动**：携带 `PRECINCT_GATEWAY_URL`、`PRECINCT_READ_ONLY`、`PRECINCT_CREDENTIALS_FILE`、`PRECINCT_ORG_BLOCKED`、`DSH_PERMISSION_MODE`，或 `PRECINCT_WORKSPACE_OWNER` 非空且不等于 `personal` 时未在 `initialize` 拒绝，导致组织数据走个人路径。
+1. **组织工作区启动控制错位**：自 ADR 0008 决定 8 起组织工作区是合法场景——只有 `PRECINCT_ORG_BLOCKED` 非空时才必须在 `initialize` 拒绝（并带上原因）；反过来，只读期间（`ALCOVE_READ_ONLY=1`）`write`/`edit`/`bash` 必须拒绝而不是放行。其余组织变量（网关、凭据文件、owner）不再构成拒绝理由，组织路由经 `ALCOVE_CUSTOM_*`（含 `ALCOVE_CUSTOM_API_KEY_FILE` 按请求重读、`ALCOVE_CUSTOM_HEADERS`）到达。e2e：`node e2e/org.test.mjs`。
 2. **宿主回连令牌泄露或失联放行**：连接 `ALCOVE_BRIDGE_HOST` 后未从 `process.env` 删除 `ALCOVE_BRIDGE_HOST_TOKEN`，让工具子进程读到令牌；或桥接未连上、握手失败时对越界写入/提权命令静默放行而非拒绝。
 3. **软链接逃逸工作区写检查**：`write`/`edit` 目标路径或其父目录指向工作区外的软链接，仅做字符串前缀检查未做 `realpath` 解析，绕过 `approval.ask`。
 4. **shell 命令在默认 `workspace-write` 下改写工作区外文件**：macOS 未启用 `sandbox-exec` 限制写入范围，或 Windows/其他平台对引用工作区外路径/提权参数的命令未拦截审批。
