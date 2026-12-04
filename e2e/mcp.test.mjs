@@ -9,6 +9,8 @@
 // - sampling loses session route/text/system/maxTokens, enables thinking/tools, leaks to UI;
 // - unsolicited sampling is accepted, concurrent sessions cross-route sampling;
 // - cancel fails to notify MCP, abort sampling, or settle a queued call;
+// - a cancelled call that keeps running samples through the next session's route,
+//   or a server that ignores cancellation blocks the queue forever;
 // - RPC shutdown, stdin EOF or signals leave MCP processes/descendants running.
 import fs from 'node:fs'
 import path from 'node:path'
@@ -72,6 +74,7 @@ try {
       slow: ['slow', { value: '' }], 'sampling-cancel': ['sampleSlow', { value: '' }],
       'concurrent-a': ['sample', { value: 'concurrent-a' }], 'concurrent-b': ['sample', { value: 'concurrent-b' }],
       'queued-cancel': ['sample', { value: 'must-not-run' }],
+      'late-a': ['lateSample', { value: '' }], 'late-b': ['sample', { value: 'late-b' }], 'after-slow': ['inspect', { value: 'after-slow' }],
       'shell-env': ['bash', { sandbox_permissions: 'danger-full-access', justification: 'Check MCP config path removal in child environment', command: 'node -e "console.log(JSON.stringify({configPresent: Boolean(process.env.ALCOVE_MCP_CONFIG)}))"' }],
       'readonly-force': ['mutate', { value: 'forbidden' }],
       'crash-call': ['inspect', { value: 'crash-call' }]
@@ -136,16 +139,24 @@ try {
   await until(() => frames('notifications/cancelled').length > 0, 'MCP cancellation')
   const slowId = frames('tools/call').find((t) => t.frame.params.name === 'slow').frame.id
   s.check('cancel sends notifications/cancelled for in-flight request and ends turn', frames('notifications/cancelled').some((t) => t.frame.params.requestId === slowId) && rt.frames.some((m) => event(m, 'turn/end', 'slow') && m.params.event.data.reason.kind === 'aborted'))
+  await prompt('after-slow')
+  s.check('server ignoring cancellation is restarted and serves the next call', traces().filter((t) => t.kind === 'start' && t.server === 'alpha').length === 2 && textOf(results('after-slow')[0].content) === 'inspect\nafter-slow')
+  await rt.prompt('late-a', 'late-a')
+  await until(() => frames('tools/call').some((t) => t.frame.params.name === 'lateSample'), 'late sampling call')
+  await bridge.cancel('late-a'); await rt.wait('late-a')
+  await prompt('late-b')
+  await until(() => traces().some((t) => t.kind === 'late-sampling'), 'late sampling reply')
+  s.check('sampling from a cancelled call is refused and never reaches the next session', traces().find((t) => t.kind === 'late-sampling').response.error?.code === -32600 && !seen.has('sampling input late') && textOf(results('late-b')[0].content).includes('sampled:late-b'))
   await rt.prompt('sampling-cancel', 'sampling-cancel')
   await until(() => samplingEntered, 'sampling HTTP request')
   await bridge.cancel('sampling-cancel'); await rt.wait('sampling-cancel')
   await until(() => samplingClosed, 'sampling HTTP closes')
-  s.check('cancel aborts sampling HTTP as well as parent MCP call', frames('notifications/cancelled').length === 2 && samplingClosed)
+  s.check('cancel aborts sampling HTTP as well as parent MCP call', frames('notifications/cancelled').length === 3 && samplingClosed)
   const savedHome = rt.home
   await rt.rpc('shutdown')
   await rt.close()
-  await until(() => starts.every((t) => !alive(t.pid) && !alive(t.descendant)), 'MCP process tree cleanup')
-  s.check('shutdown kills healthy and crashed server descendants', starts.every((t) => !alive(t.pid) && !alive(t.descendant)))
+  await until(() => traces().filter((t) => t.kind === 'start').every((t) => !alive(t.pid) && !alive(t.descendant)), 'MCP process tree cleanup')
+  s.check('shutdown kills healthy and crashed server descendants', traces().filter((t) => t.kind === 'start').every((t) => !alive(t.pid) && !alive(t.descendant)))
   rt = await runtime(s, model, {}, savedHome)
   await rt.rpc('session/resume', { sessionId: 'picture' }); await prompt('picture', 'resume picture')
   s.check('session resume preserves image model content', JSON.stringify(seen.get('picture').at(-1).messages).includes('data:image/png;base64,'))

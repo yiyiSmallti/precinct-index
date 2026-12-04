@@ -7,6 +7,7 @@ const send = (frame) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ..
 const reply = (id, result) => send({ id, result })
 const text = (value) => ({ content: [{ type: 'text', text: value }] })
 const pending = new Map()
+const cancels = new Map()
 let changed = false
 let invalidated = false
 let nextId = 1000
@@ -37,7 +38,7 @@ const sampling = (label) => request('sampling/createMessage', {
 })
 const schema = { type: 'object', properties: { value: { type: 'string', description: 'Echo value' } }, required: ['value'] }
 function tools () {
-  const names = ['inspect', 'mutate', 'unannotated', 'sample', 'image', 'change', 'slow', 'sampleSlow', 'read', 'fail', 'envcheck', 'x'.repeat(64), 'x'.repeat(63) + 'y', ...(changed ? ['added'] : ['removed'])]
+  const names = ['inspect', 'mutate', 'unannotated', 'sample', 'image', 'change', 'slow', 'sampleSlow', 'lateSample', 'read', 'fail', 'envcheck', 'x'.repeat(64), 'x'.repeat(63) + 'y', ...(changed ? ['added'] : ['removed'])]
   return names.map((name) => ({ name, description: `MCP fixture ${name}`, inputSchema: schema, ...(name === 'unannotated' ? {} : { annotations: { readOnlyHint: name !== 'mutate' } }) }))
 }
 createInterface({ input: process.stdin }).on('line', async (line) => {
@@ -51,6 +52,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   } else if (msg.method === 'notifications/initialized') {
     const result = await sampling('unsolicited')
     log({ kind: 'unsolicited', response: result })
+  } else if (msg.method === 'notifications/cancelled') {
+    cancels.get(msg.params.requestId)?.()
   } else if (msg.method === 'tools/list') {
     if (changed && process.argv.includes('--list-error')) {
       setTimeout(() => send({ id: msg.id, error: { code: -32603, message: 'fixture list failure' } }), 200)
@@ -65,6 +68,15 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   } else if (msg.method === 'tools/call') {
     const { name, arguments: args } = msg.params
     if (name === 'slow') return
+    if (name === 'lateSample') {
+      // Keep working after cancellation, then ask for sampling as a slow server would.
+      await new Promise((resolve) => cancels.set(msg.id, resolve))
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      const response = await sampling('late')
+      log({ kind: 'late-sampling', response })
+      reply(msg.id, text(JSON.stringify(response)))
+      return
+    }
     if (args.value === 'crash-call') process.exit(4)
     if (name === 'sample' || name === 'sampleSlow') {
       const response = await sampling(name === 'sampleSlow' ? 'slow' : args.value)
