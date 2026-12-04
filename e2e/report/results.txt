@@ -1,0 +1,60 @@
+node e2e/org.test.mjs
+PASS  组织变量不再拒绝启动 — initialize ok
+PASS  PRECINCT_ORG_BLOCKED 拒绝启动 — Index runtime is blocked in this workspace: 租约被收回
+PASS  write/edit/bash 只读守卫 — 3 guards
+
+node e2e/subagents.test.mjs
+PASS  session/wait stays pending while subagent runs
+PASS  subagent final answer reaches the parent synchronously
+PASS  ALCOVE_DEFAULT_MODEL selects child route and isolated context
+PASS  subagent receives the same tool set
+PASS  Alcove startedAgent recognizes matching parent/child ids
+PASS  notifications carry final answer and finished status
+PASS  lifecycle order is start, child events, finish, tool result, parent idle
+PASS  resume restores the child answer rather than the UI marker
+PASS  default route switches provider, protocol and reasoning effort
+PASS  unset default route inherits session model
+PASS  subagent tools use child session id and existing approval path
+PASS  cancel aborts child and grandchild before wait resolves
+PASS  cancel ends the parent turn as aborted
+PASS  cancel withdraws child approval and finishes without host reply
+PASS  cancel settles a child even while bridge handshake is pending
+PASS  child model failure is reported to the parent and UI
+PASS  subagent inherits read-only tool guard
+PASS  invalid default route is rejected through initialize
+
+node e2e/web.test.mjs
+PASS  unset search env exposes neither web_search nor web_fetch
+PASS  orphan search key is deleted before shell child starts
+PASS  missing key exposes neither web_search nor web_fetch
+PASS  missing key stays absent in shell child
+PASS  alcove-exa: configured tools are present
+PASS  alcove-exa: bridge request path, auth and JSON shape
+PASS  alcove-exa: results are mapped, bounded and deduplicated
+PASS  alcove-exa: web_fetch reads page without search credentials
+PASS  alcove-exa: HTML comes back as Markdown without hidden or script text
+PASS  alcove-exa: search key is absent from child env and events
+PASS  alcove-tavily: configured tools are present
+PASS  alcove-tavily: bridge request path, auth and JSON shape
+PASS  alcove-tavily: results are mapped, bounded and deduplicated
+PASS  alcove-tavily: web_fetch reads page without search credentials
+PASS  alcove-tavily: HTML comes back as Markdown without hidden or script text
+PASS  alcove-tavily: search key is absent from child env and events
+PASS  error: provider failure is a tool error without echoed key
+PASS  invalid: provider failure is a tool error without echoed key
+PASS  web_fetch refuses non-public address (loopback-ip)
+PASS  web_fetch refuses non-public address (localhost)
+PASS  web_fetch refuses non-public address (mapped-v6)
+PASS  web_fetch refuses non-public address (private)
+PASS  web_fetch refuses non-public address (metadata)
+PASS  web_fetch follows a redirect after checking the new address
+PASS  web_fetch refuses a redirect into a non-public address
+PASS  web_fetch stops a redirect loop
+PASS  deeply nested HTML comes back unconverted
+PASS  web_fetch sends a hostname to HTTP_PROXY without resolving it
+PASS  web_fetch tunnels HTTPS by hostname through HTTPS_PROXY
+PASS  a private literal address is refused before reaching the proxy
+PASS  NO_PROXY hosts go direct and are checked locally
+PASS  session cancel aborts provider HTTP and settles wait
+PASS  unsupported search provider is rejected through initialize
+

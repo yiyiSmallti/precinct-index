@@ -1,0 +1,185 @@
+// node e2e/web.test.mjs — real Index tools against local fake providers.
+import http from 'node:http'
+import { suite, modelServer, runtime, host, answer, call, toolResults, textOf, event, until } from './helpers.mjs'
+
+const s = suite('web')
+const key = 'fake-search-secret-jxigwopy'
+const PAGE = '<h1>Fake page</h1><script>SCRIPT_TEXT</script><div hidden>HIDDEN_TEXT</div><p style="display: none">NONE_TEXT</p><table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>2</td></tr></tbody></table>'
+// Fake pages are on 127.0.0.1; this lets loopback (only) through for the fetches that need it.
+const loopback = { INDEX_E2E_FETCH_LOOPBACK: '1' }
+const envCommand = 'if [ "${ALCOVE_WEB_SEARCH_KEY+x}" = x ]; then printf KEY_PRESENT; else printf KEY_ABSENT; fi'
+let rt, model, bridge, provider
+let failure
+try {
+  const requests = []
+  let mode = 'ok'
+  let waiting = false
+  let cancelled = false
+  provider = http.createServer(async (req, res) => {
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    requests.push({ path: req.url, headers: req.headers, body: raw ? JSON.parse(raw) : null })
+    if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(PAGE); return }
+    if (req.url === '/deep') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div>'.repeat(600) + 'deep text'); return }
+    if (req.url === '/redirect') { res.writeHead(302, { location: '/page' }); res.end(); return }
+    if (req.url === '/to-metadata') { res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data' }); res.end(); return }
+    if (req.url === '/loop') { res.writeHead(302, { location: '/loop' }); res.end(); return }
+    if (mode === 'wait') {
+      waiting = true
+      res.on('close', () => { cancelled = true })
+      return
+    }
+    if (mode === 'error') { res.writeHead(401); res.end(`refused ${key}`); return }
+    if (mode === 'invalid') { res.end(`not JSON ${key}`); return }
+    const query = JSON.parse(raw).query
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({
+      answer: 'Tavily summary',
+      results: [
+        { url: 'https://example.test/shared', title: 'Shared', highlights: ['first', 'second'], content: 'Tavily snippet', publishedDate: '2026-01-01', published_date: '2026-02-01' },
+        { url: `https://example.test/${query}`, title: query, text: 'x'.repeat(600), content: 'y'.repeat(600) },
+        { url: 'https://example.test/shared', title: 'duplicate' }
+      ]
+    }))
+  })
+  await new Promise((resolve) => provider.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${provider.address().port}`
+  bridge = await host(s, () => 'allowed-once')
+
+  for (const configured of [false, true]) {
+    let names = []
+    let absent = false
+    model = await modelServer((body, res) => {
+      names = body.tools.map((t) => t.function.name)
+      if (!toolResults(body).length) call(res, 'bash', { command: envCommand, sandbox_permissions: 'danger-full-access', justification: 'Check fake search key removal in a child process' })
+      else { absent = textOf(toolResults(body).at(-1).content) === 'KEY_ABSENT'; answer(res, 'done') }
+    })
+    rt = await runtime(s, model, { ...bridge.env, ...(configured ? { ALCOVE_WEB_SEARCH: JSON.stringify({ provider: 'alcove-exa', baseURL: base }) } : { ALCOVE_WEB_SEARCH_KEY: key }) })
+    await rt.prompt('absent', 'inspect tools')
+    await rt.wait('absent')
+    s.check(configured ? 'missing key exposes neither web_search nor web_fetch' : 'unset search env exposes neither web_search nor web_fetch', !names.includes('web_search') && !names.includes('web_fetch'))
+    s.check(configured ? 'missing key stays absent in shell child' : 'orphan search key is deleted before shell child starts', absent)
+    await rt.close()
+    await model.close()
+  }
+
+  for (const name of ['alcove-exa', 'alcove-tavily']) {
+    requests.length = 0
+    let advertised = false
+    let result, page, childEnv
+    model = await modelServer((body, res) => {
+      advertised = ['web_search', 'web_fetch'].every((name) => body.tools.some((t) => t.function.name === name))
+      const results = toolResults(body)
+      if (results.length === 0) call(res, 'web_search', { queries: ['alpha', 'beta'] }, 'search')
+      else if (results.length === 1) { result = JSON.parse(textOf(results[0].content)); call(res, 'web_fetch', { url: base + '/page' }, 'fetch') }
+      else if (results.length === 2) { page = JSON.parse(textOf(results[1].content)); call(res, 'bash', { command: envCommand, sandbox_permissions: 'danger-full-access', justification: 'Check fake search key removal in a child process' }, 'env-check') }
+      else { childEnv = textOf(results[2].content); answer(res, 'web checks complete') }
+    })
+    rt = await runtime(s, model, { ...bridge.env, ...loopback, ALCOVE_WEB_SEARCH: JSON.stringify({ provider: name, baseURL: base + '/' }), ALCOVE_WEB_SEARCH_KEY: key })
+    await rt.prompt(name, 'exercise web tools')
+    await rt.wait(name)
+    s.check(`${name}: configured tools are present`, advertised)
+    const searches = requests.filter((r) => r.path === '/search')
+    const exa = name === 'alcove-exa'
+    s.check(`${name}: bridge request path, auth and JSON shape`, searches.length === 2 && searches.every((r, i) => r.body.query === ['alpha', 'beta'][i] && (exa ? r.headers['x-api-key'] === key && r.body.numResults === 8 && r.body.contents.highlights.numSentences === 3 && !r.headers.authorization : r.headers.authorization === `Bearer ${key}` && r.body.max_results === 8 && !r.headers['x-api-key'])))
+    s.check(`${name}: results are mapped, bounded and deduplicated`, result?.sources.length === 3 && result.sources[0].snippet === (exa ? 'first … second' : 'Tavily snippet') && result.sources[0].publishedAt === (exa ? '2026-01-01' : '2026-02-01') && result.sources[1].snippet.length === 500 && result.truncated === false && (exa || result.content.includes('Tavily summary')))
+    const fetch = requests.find((r) => r.path === '/page')
+    s.check(`${name}: web_fetch reads page without search credentials`, page?.statusCode === 200 && page.body.content.includes('Fake page') && !fetch?.headers.authorization && !fetch?.headers['x-api-key'])
+    s.check(`${name}: HTML comes back as Markdown without hidden or script text`, page?.body.kind === 'markdown' && page.body.content.includes('# Fake page') && /\| a +\| b +\|/.test(page.body.content) && !/SCRIPT_TEXT|HIDDEN_TEXT|NONE_TEXT/.test(page.body.content))
+    s.check(`${name}: search key is absent from child env and events`, childEnv === 'KEY_ABSENT' && !JSON.stringify(rt.frames).includes(key) && !rt.stderr.includes(key))
+    await rt.close()
+    await model.close()
+  }
+
+  for (const nextMode of ['error', 'invalid']) {
+    mode = nextMode
+    let toolError
+    model = await modelServer((body, res) => {
+      if (!toolResults(body).length) call(res, 'web_search', { queries: ['failure'] })
+      else { toolError = textOf(toolResults(body).at(-1).content); answer(res, 'error received') }
+    })
+    rt = await runtime(s, model, { ALCOVE_WEB_SEARCH: JSON.stringify({ provider: 'alcove-tavily', baseURL: base }), ALCOVE_WEB_SEARCH_KEY: key })
+    await rt.prompt(nextMode, 'search failure')
+    await rt.wait(nextMode)
+    s.check(`${nextMode}: provider failure is a tool error without echoed key`, toolError?.includes(nextMode === 'error' ? 'HTTP 401' : 'invalid JSON') && rt.frames.some((m) => event(m, 'tool/result') && m.params.event.data.message.isError) && !JSON.stringify(rt.frames).includes(key) && !rt.stderr.includes(key))
+    await rt.close()
+    await model.close()
+  }
+
+  mode = 'ok'
+  // One session per case: each tool call's result tells which URL it came from.
+  async function fetchCase (label, url, env) {
+    let result
+    model = await modelServer((body, res) => {
+      if (!toolResults(body).length) call(res, 'web_fetch', { url })
+      else { result = textOf(toolResults(body).at(-1).content); answer(res, 'done') }
+    })
+    rt = await runtime(s, model, { ...env, ALCOVE_WEB_SEARCH: JSON.stringify({ provider: 'alcove-exa', baseURL: base }), ALCOVE_WEB_SEARCH_KEY: key })
+    await rt.prompt(label, 'fetch')
+    await rt.wait(label)
+    const isError = rt.frames.some((m) => event(m, 'tool/result') && m.params.event.data.message.isError)
+    await rt.close()
+    await model.close()
+    return { result, isError }
+  }
+  const pageCount = () => requests.filter((r) => r.path === '/page').length
+  const port = provider.address().port
+  for (const [label, url] of [['loopback-ip', base + '/page'], ['localhost', `http://localhost:${port}/page`], ['mapped-v6', `http://[::ffff:127.0.0.1]:${port}/page`], ['private', 'http://10.0.0.1/'], ['metadata', 'http://169.254.169.254/latest/meta-data']]) {
+    const before = pageCount()
+    const got = await fetchCase(label, url, {})
+    s.check(`web_fetch refuses non-public address (${label})`, got.isError && got.result?.includes('public internet') && pageCount() === before)
+  }
+  let got = await fetchCase('redirect', base + '/redirect', loopback)
+  s.check('web_fetch follows a redirect after checking the new address', !got.isError && JSON.parse(got.result).body.content.includes('# Fake page'))
+  got = await fetchCase('to-metadata', base + '/to-metadata', loopback)
+  s.check('web_fetch refuses a redirect into a non-public address', got.isError && got.result?.includes('public internet'))
+  got = await fetchCase('loop', base + '/loop', loopback)
+  s.check('web_fetch stops a redirect loop', got.isError && got.result?.includes('redirects'))
+  got = await fetchCase('deep', base + '/deep', loopback)
+  s.check('deeply nested HTML comes back unconverted', !got.isError && JSON.parse(got.result).body.kind === 'html')
+
+  // A fake HTTP proxy: the hostname goes to it unresolved, as with a TUN proxy's mixed port.
+  const proxied = []
+  const proxyServer = http.createServer((req, res) => {
+    proxied.push(`${req.method} ${req.url}`)
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end(PAGE)
+  })
+  proxyServer.on('connect', (req, socket) => { proxied.push(`CONNECT ${req.url}`); socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n') })
+  await new Promise((resolve) => proxyServer.listen(0, '127.0.0.1', resolve))
+  const proxyEnv = { HTTP_PROXY: `http://127.0.0.1:${proxyServer.address().port}`, HTTPS_PROXY: `http://127.0.0.1:${proxyServer.address().port}` }
+  try {
+    got = await fetchCase('proxy-http', 'http://pages.invalid/doc', proxyEnv)
+    s.check('web_fetch sends a hostname to HTTP_PROXY without resolving it', !got.isError && JSON.parse(got.result).body.content.includes('# Fake page') && proxied.includes('GET http://pages.invalid/doc'))
+    got = await fetchCase('proxy-https', 'https://pages.invalid/doc', proxyEnv)
+    s.check('web_fetch tunnels HTTPS by hostname through HTTPS_PROXY', got.isError && got.result?.includes('HTTP 502') && proxied.includes('CONNECT pages.invalid:443'))
+    const before = proxied.length
+    got = await fetchCase('proxy-literal', 'http://10.0.0.1/', proxyEnv)
+    s.check('a private literal address is refused before reaching the proxy', got.isError && got.result?.includes('public internet') && proxied.length === before)
+    got = await fetchCase('no-proxy', 'http://pages.invalid/doc', { ...proxyEnv, NO_PROXY: '.invalid' })
+    s.check('NO_PROXY hosts go direct and are checked locally', got.isError && proxied.length === before)
+  } finally {
+    proxyServer.closeAllConnections()
+    await new Promise((resolve) => proxyServer.close(resolve))
+  }
+
+  mode = 'wait'
+  model = await modelServer((body, res) => call(res, 'web_search', { queries: ['hang'] }))
+  rt = await runtime(s, model, { ...bridge.env, ALCOVE_WEB_SEARCH: JSON.stringify({ provider: 'alcove-exa', baseURL: base }), ALCOVE_WEB_SEARCH_KEY: key })
+  await rt.prompt('cancel-search', 'search until cancelled')
+  await until(() => waiting, 'provider request')
+  await bridge.cancel('cancel-search')
+  await rt.wait('cancel-search')
+  await until(() => cancelled, 'provider connection closes')
+  s.check('session cancel aborts provider HTTP and settles wait', rt.frames.some((m) => event(m, 'turn/end', 'cancel-search') && m.params.event.data.reason.kind === 'aborted') && model.requests.length === 1)
+  await rt.close()
+  let unsupported
+  try { await runtime(s, model, { ALCOVE_WEB_SEARCH: '{"provider":"unknown"}', ALCOVE_WEB_SEARCH_KEY: key }) } catch (err) { unsupported = err.message }
+  s.check('unsupported search provider is rejected through initialize', unsupported?.includes('Unsupported ALCOVE_WEB_SEARCH provider') && !unsupported.includes(key))
+} catch (err) { failure = err } finally {
+  await rt?.close()
+  await model?.close()
+  await bridge?.close()
+  if (provider) { provider.closeAllConnections(); await new Promise((resolve) => provider.close(resolve)) }
+  s.finish(failure)
+}
