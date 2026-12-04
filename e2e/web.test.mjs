@@ -22,6 +22,7 @@ try {
     requests.push({ path: req.url, headers: req.headers, body: raw ? JSON.parse(raw) : null })
     if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(PAGE); return }
     if (req.url === '/deep') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div>'.repeat(600) + 'deep text'); return }
+    if (req.url === '/self-closing') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div/>'.repeat(600) + 'deep text'); return }
     if (req.url === '/redirect') { res.writeHead(302, { location: '/page' }); res.end(); return }
     if (req.url === '/to-metadata') { res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data' }); res.end(); return }
     // Gzip headers and half a body, then the connection drops.
@@ -140,6 +141,8 @@ try {
   s.check('web_fetch stops a redirect loop', got.isError && got.result?.includes('redirects'))
   got = await fetchCase('deep', base + '/deep', loopback)
   s.check('deeply nested HTML comes back unconverted', !got.isError && JSON.parse(got.result).body.kind === 'html')
+  got = await fetchCase('self-closing', base + '/self-closing', loopback)
+  s.check('self-closing non-void tags count toward the depth guard', !got.isError && JSON.parse(got.result).body.kind === 'html')
   got = await fetchCase('gzip-cut', base + '/gzip-cut', loopback)
   s.check('a gzip response cut short fails the fetch instead of hanging', got.isError)
 
@@ -166,6 +169,17 @@ try {
   } finally {
     proxyServer.closeAllConnections()
     await new Promise((resolve) => proxyServer.close(resolve))
+  }
+
+  // The same proxy on an IPv6 literal: request options need the address without brackets.
+  const v6Proxy = http.createServer((req, res) => { proxied.push(`v6 ${req.method} ${req.url}`); res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGE) })
+  await new Promise((resolve) => v6Proxy.listen(0, '::1', resolve))
+  try {
+    got = await fetchCase('proxy-v6', 'http://pages.invalid/v6', { HTTP_PROXY: `http://[::1]:${v6Proxy.address().port}` })
+    s.check('an IPv6 literal HTTP_PROXY is reached', !got.isError && proxied.includes('v6 GET http://pages.invalid/v6'))
+  } finally {
+    v6Proxy.closeAllConnections()
+    await new Promise((resolve) => v6Proxy.close(resolve))
   }
 
   // A proxy that accepts CONNECT and then never says anything: cancelling must still end the TLS handshake.
