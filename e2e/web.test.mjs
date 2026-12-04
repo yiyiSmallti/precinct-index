@@ -1,5 +1,10 @@
 // node e2e/web.test.mjs — real Index tools against local fake providers.
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs'
 import http from 'node:http'
+import https from 'node:https'
+import net from 'node:net'
+import path from 'node:path'
 import zlib from 'node:zlib'
 import { suite, modelServer, runtime, host, answer, call, toolResults, textOf, event, until } from './helpers.mjs'
 
@@ -22,6 +27,7 @@ try {
     requests.push({ path: req.url, headers: req.headers, body: raw ? JSON.parse(raw) : null })
     if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(PAGE); return }
     if (req.url === '/deep') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div>'.repeat(600) + 'deep text'); return }
+    if (req.url === '/quoted-close') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div data-x="</div>">'.repeat(600) + 'deep text'); return }
     if (req.url === '/self-closing') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div/>'.repeat(600) + 'deep text'); return }
     if (req.url === '/redirect') { res.writeHead(302, { location: '/page' }); res.end(); return }
     if (req.url === '/to-metadata') { res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data' }); res.end(); return }
@@ -143,6 +149,8 @@ try {
   s.check('deeply nested HTML comes back unconverted', !got.isError && JSON.parse(got.result).body.kind === 'html')
   got = await fetchCase('self-closing', base + '/self-closing', loopback)
   s.check('self-closing non-void tags count toward the depth guard', !got.isError && JSON.parse(got.result).body.kind === 'html')
+  got = await fetchCase('quoted-close', base + '/quoted-close', loopback)
+  s.check('a closing tag inside a quoted attribute does not hide nesting', !got.isError && JSON.parse(got.result).body.kind === 'html')
   got = await fetchCase('gzip-cut', base + '/gzip-cut', loopback)
   s.check('a gzip response cut short fails the fetch instead of hanging', got.isError)
 
@@ -180,6 +188,37 @@ try {
   } finally {
     v6Proxy.closeAllConnections()
     await new Promise((resolve) => v6Proxy.close(resolve))
+  }
+
+  // HTTPS to an IP literal through a CONNECT proxy: the certificate names only IP:127.0.0.1,
+  // so verification must check that IP (not localhost) while sending no IP as SNI.
+  const tlsDir = path.join(s.temp, 'tls')
+  fs.mkdirSync(tlsDir)
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', '/CN=e2e-ip-only', '-addext', 'subjectAltName=IP:127.0.0.1', '-keyout', path.join(tlsDir, 'key.pem'), '-out', path.join(tlsDir, 'cert.pem')], { stdio: 'ignore' })
+  const ipSite = https.createServer({ key: fs.readFileSync(path.join(tlsDir, 'key.pem')), cert: fs.readFileSync(path.join(tlsDir, 'cert.pem')) }, (req, res) => { res.writeHead(200, { 'content-type': 'text/html' }); res.end(PAGE) })
+  await new Promise((resolve) => ipSite.listen(0, '127.0.0.1', resolve))
+  const pipeProxy = http.createServer()
+  const tunnels = []
+  const piped = []
+  pipeProxy.on('connect', (req, socket) => {
+    tunnels.push(req.url)
+    piped.push(socket)
+    const [h, p] = req.url.split(':')
+    const upstream = net.connect(Number(p), h)
+    piped.push(upstream)
+    upstream.on('connect', () => { socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'); upstream.pipe(socket); socket.pipe(upstream) })
+    upstream.on('error', () => socket.destroy())
+    socket.on('error', () => upstream.destroy())
+  })
+  await new Promise((resolve) => pipeProxy.listen(0, '127.0.0.1', resolve))
+  try {
+    got = await fetchCase('https-ip', `https://127.0.0.1:${ipSite.address().port}/`, { ...loopback, HTTPS_PROXY: `http://127.0.0.1:${pipeProxy.address().port}`, NODE_EXTRA_CA_CERTS: path.join(tlsDir, 'cert.pem') })
+    s.check('HTTPS to an IP literal via a proxy verifies the certificate against that IP', !got.isError && JSON.parse(got.result).body.content.includes('# Fake page') && tunnels.includes(`127.0.0.1:${ipSite.address().port}`))
+  } finally {
+    // CONNECT sockets are not ones closeAllConnections knows about.
+    for (const socket of piped) socket.destroy()
+    pipeProxy.closeAllConnections(); ipSite.closeAllConnections()
+    await Promise.all([new Promise((resolve) => pipeProxy.close(resolve)), new Promise((resolve) => ipSite.close(resolve))])
   }
 
   // A proxy that accepts CONNECT and then never says anything: cancelling must still end the TLS handshake.
