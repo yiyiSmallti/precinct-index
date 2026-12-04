@@ -27,6 +27,8 @@ try {
     requests.push({ path: req.url, headers: req.headers, body: raw ? JSON.parse(raw) : null })
     if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(PAGE); return }
     if (req.url === '/deep') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div>'.repeat(600) + 'deep text'); return }
+    if (req.url === '/stray-close') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div></span>'.repeat(600) + 'deep text'); return }
+    if (req.url === '/list') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<ul>' + '<li>item'.repeat(600) + '</ul>'); return }
     if (req.url === '/quoted-close') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div data-x="</div>">'.repeat(600) + 'deep text'); return }
     if (req.url === '/self-closing') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div/>'.repeat(600) + 'deep text'); return }
     if (req.url === '/redirect') { res.writeHead(302, { location: '/page' }); res.end(); return }
@@ -151,6 +153,10 @@ try {
   s.check('self-closing non-void tags count toward the depth guard', !got.isError && JSON.parse(got.result).body.kind === 'html')
   got = await fetchCase('quoted-close', base + '/quoted-close', loopback)
   s.check('a closing tag inside a quoted attribute does not hide nesting', !got.isError && JSON.parse(got.result).body.kind === 'html')
+  got = await fetchCase('stray-close', base + '/stray-close', loopback)
+  s.check('closing tags with no open element do not hide nesting', !got.isError && JSON.parse(got.result).body.kind === 'html')
+  got = await fetchCase('list', base + '/list', loopback)
+  s.check('600 unclosed <li> still convert to Markdown', !got.isError && JSON.parse(got.result).body.kind === 'markdown')
   got = await fetchCase('gzip-cut', base + '/gzip-cut', loopback)
   s.check('a gzip response cut short fails the fetch instead of hanging', got.isError)
 
