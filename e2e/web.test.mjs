@@ -1,5 +1,6 @@
 // node e2e/web.test.mjs — real Index tools against local fake providers.
 import http from 'node:http'
+import zlib from 'node:zlib'
 import { suite, modelServer, runtime, host, answer, call, toolResults, textOf, event, until } from './helpers.mjs'
 
 const s = suite('web')
@@ -23,6 +24,8 @@ try {
     if (req.url === '/deep') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div>'.repeat(600) + 'deep text'); return }
     if (req.url === '/redirect') { res.writeHead(302, { location: '/page' }); res.end(); return }
     if (req.url === '/to-metadata') { res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data' }); res.end(); return }
+    // Gzip headers and half a body, then the connection drops.
+    if (req.url === '/gzip-cut') { res.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip' }); res.write(zlib.gzipSync(PAGE.repeat(50)).subarray(0, 40), () => res.destroy()); return }
     if (req.url === '/loop') { res.writeHead(302, { location: '/loop' }); res.end(); return }
     if (mode === 'wait') {
       waiting = true
@@ -137,6 +140,8 @@ try {
   s.check('web_fetch stops a redirect loop', got.isError && got.result?.includes('redirects'))
   got = await fetchCase('deep', base + '/deep', loopback)
   s.check('deeply nested HTML comes back unconverted', !got.isError && JSON.parse(got.result).body.kind === 'html')
+  got = await fetchCase('gzip-cut', base + '/gzip-cut', loopback)
+  s.check('a gzip response cut short fails the fetch instead of hanging', got.isError)
 
   // A fake HTTP proxy: the hostname goes to it unresolved, as with a TUN proxy's mixed port.
   const proxied = []
@@ -162,6 +167,38 @@ try {
     proxyServer.closeAllConnections()
     await new Promise((resolve) => proxyServer.close(resolve))
   }
+
+  // A proxy that accepts CONNECT and then never says anything: cancelling must still end the TLS handshake.
+  let stalled = null
+  let stallSocket
+  const stallProxy = http.createServer()
+  // Read the socket so the client's FIN arrives as 'end' (the server keeps CONNECT sockets half-open).
+  stallProxy.on('connect', (req, socket) => { socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'); stalled = stallSocket = socket; socket.resume(); socket.on('end', () => { stalled = 'closed' }) })
+  await new Promise((resolve) => stallProxy.listen(0, '127.0.0.1', resolve))
+  try {
+    model = await modelServer((body, res) => toolResults(body).length ? answer(res, 'done') : call(res, 'web_fetch', { url: 'https://pages.invalid/doc' }))
+    rt = await runtime(s, model, { ...bridge.env, HTTPS_PROXY: `http://127.0.0.1:${stallProxy.address().port}`, ALCOVE_WEB_SEARCH: JSON.stringify({ provider: 'alcove-exa', baseURL: base }), ALCOVE_WEB_SEARCH_KEY: key })
+    await rt.prompt('cancel-tls', 'fetch through a stalled tunnel')
+    await until(() => stalled, 'CONNECT to the stalled proxy')
+    await bridge.cancel('cancel-tls')
+    await rt.wait('cancel-tls')
+    await until(() => stalled === 'closed', 'tunnel socket closes')
+    s.check('session cancel ends a stalled proxy TLS handshake', rt.frames.some((m) => event(m, 'turn/end', 'cancel-tls') && m.params.event.data.reason.kind === 'aborted'))
+    await rt.close()
+    await model.close()
+  } finally {
+    // A CONNECT socket is not one closeAllConnections knows about, and it stays half-open.
+    stallSocket?.destroy()
+    stallProxy.closeAllConnections()
+    await new Promise((resolve) => stallProxy.close(resolve))
+  }
+
+  model = await modelServer((body, res) => answer(res, 'ok'))
+  let socksErr
+  try { rt = await runtime(s, model, { ALL_PROXY: 'socks5://127.0.0.1:1080' }) } catch (err) { socksErr = err }
+  s.check('an unusable proxy does not stop Index when web tools are off', !socksErr)
+  await rt?.close()
+  await model.close()
 
   mode = 'wait'
   model = await modelServer((body, res) => call(res, 'web_search', { queries: ['hang'] }))
