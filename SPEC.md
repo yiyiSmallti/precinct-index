@@ -2,6 +2,10 @@
 
 以 Alcove 运行时协议（ADR 0005 §1–3）为准；本期不引入 dsh/cordis 依赖。
 
+## 提示确认
+
+`session/prompt` 返回 `messageId` 和布尔值 `running`。重复 ID 另带 `duplicate: true`，沿用原输入。两种应答中的 `running` 都是当前会话是否有执行中或排队回合的快照。为 true 时可调用 `session/wait` 等待空闲。
+
 ## 同步子代理
 
 `subagent({prompt})` 创建独立会话，继承调用者的工作目录、内置工具（不含插件 MCP 工具）、组织只读策略和宿主审批路径。子代理只获得自己的 prompt 与正常运行时上下文，不复制父会话历史。路由为启动环境 `ALCOVE_DEFAULT_MODEL` 的 `{provider, model, reasoningEffort?}`，缺省继承调用者路由；无效 JSON/字段在 initialize 报错，未知 provider 在实际调用时报错。压缩也使用该会话路由。插件角色的工具模型路由见 [README.md](README.md)。

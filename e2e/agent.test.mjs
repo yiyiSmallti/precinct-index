@@ -56,7 +56,7 @@ test('plugin history and agent survive restart, with model and dispatch restrict
 
   const second = await start([{}], env)
   const before = readFileSync(log, 'utf8')
-  assert.deepEqual(await prompt(second, 'retry', { messageId: 'notice-id', agent: {} }), { messageId: 'notice-id', duplicate: true })
+  assert.deepEqual(await prompt(second, 'retry', { messageId: 'notice-id', agent: {} }), { messageId: 'notice-id', duplicate: true, running: false })
   assert.equal(readFileSync(log, 'utf8'), before)
   await prompt(second, 'after restart')
   await wait(second)
@@ -79,7 +79,7 @@ test('steer and running inject enter the next step, while queue and duplicate ID
   while (!existsSync(trace)) await delay(10, undefined, { signal: t.signal })
   for (const mode of ['queue', 'steer', 'inject']) {
     await prompt(rpc, mode, { mode, messageId: mode })
-    assert.deepEqual(await prompt(rpc, 'retry', { messageId: mode }), { messageId: mode, duplicate: true })
+    assert.deepEqual(await prompt(rpc, 'retry', { messageId: mode }), { messageId: mode, duplicate: true, running: true })
   }
   writeFileSync(gate, '')
   await wait(rpc)
@@ -102,7 +102,7 @@ test('first prompt restores a daily-engine log and appends after its last sequen
   ].map(e => JSON.stringify(e)).join('\n') + '\n'
   mkdirSync(dirname(log), { recursive: true })
   writeFileSync(log, seed)
-  assert.deepEqual(await prompt(rpc, 'retry', { messageId: 'seed' }), { messageId: 'seed', duplicate: true })
+  assert.deepEqual(await prompt(rpc, 'retry', { messageId: 'seed' }), { messageId: 'seed', duplicate: true, running: false })
   assert.equal(readFileSync(log, 'utf8'), seed)
   await prompt(rpc, 'process imported notice')
   await wait(rpc)

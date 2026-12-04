@@ -16,7 +16,7 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 
 | 字段 | 行为 |
 | --- | --- |
-| `messageId` | 客户端指定的非空字符串，缺省由 Index 生成。首次接受返回 `{messageId}`。同一会话已排队、待并入回合或已写入历史的 ID 再次提交时返回 `{messageId, duplicate:true}`，跳过整条请求。 |
+| `messageId` | 客户端指定的非空字符串，缺省由 Index 生成。首次接受返回 `{messageId, running}`。同一会话已排队、待并入回合或已写入历史的 ID 再次提交时返回 `{messageId, duplicate:true, running}`，跳过整条请求。running 表示应答时该会话仍在执行或有待执行输入，与 session/wait 的等待条件相同。 |
 | `mode` | 默认 `queue`，依次开新回合。`steer` 在运行中并入同一回合的下一模型步，空闲时开新回合。`inject` 在空闲时只追加历史和日志，下一回合可见，运行中与 `steer` 相同。 |
 | `source` | 原样写入 `user/message.data.source`，默认 `{"kind":"user"}`。插件使用 `{"kind":"plugin","plugin":"<插件名>"}`。 |
 | `agent` | 本条消息并入历史时，先将角色配置整对象写入 `session/agent.data`。后续省略 `agent` 会沿用最近配置，包括重启后。 |
