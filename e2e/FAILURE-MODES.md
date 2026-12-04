@@ -10,3 +10,4 @@
 8. **会话恢复丢失上下文或重复重放**：进程重启后 `session/resume` 未从 `events.jsonl` 恢复历史消息与最大整数 `seq`，导致续跑失去上文或 `seq` 从 1 重新开始被宿主当作旧事件丢弃。
 9. **取消回合时未撤回悬挂的审批/提问**：宿主通过 `alcove-bridge/1` 调 `session.cancel` 中止正在等待用户点击的审批或提问时，未向宿主发 `request.cancel` 通知关闭卡片。
 10. **`SOUL.md`、`AGENTS.md` 与第一方插件上下文缺失**：未读取 `ALCOVE_SOUL_FILE`、未拼装 `alcove:baseline`、未按需读取 `ALCOVE_PERSONAL_HOME/AGENTS.md` 及 `skills/`，或存在 `ORIEL_HOST(_TOKEN)` / `PRECINCT_*_CLI` 时漏挂工具与技能或泄露 `ORIEL_HOST_TOKEN`。
+11. **插件技能目录漏读或越权**：未读取 `ALCOVE_PLUGIN_SKILL_DIRS`（按系统路径分隔符拆分）里的技能；把 `disable-model-invocation: true` 的技能列进系统提示；同名时插件技能盖过项目或个人技能；用户输入 `/name` 时没把该技能正文和所在目录放进本轮消息，或会话恢复后丢了这段展开。跨运行时验收在 Alcove 的 `e2e/multiruntime_test.go`。
