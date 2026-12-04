@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "test": "node --test e2e/org.test.mjs e2e/session.test.mjs"
+    "test": "node --test e2e/*.test.mjs"
   },
   "bin": {
     "precinct-index": "./bin.js"

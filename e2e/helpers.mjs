@@ -125,6 +125,11 @@ export async function runtime (s, model, env = {}, home = path.join(s.temp, `hom
   }
   const rt = {
     frames, work, home, rpc, get stderr () { return stderr },
+    async endInput () {
+      const exited = once(child, 'exit')
+      child.stdin.end()
+      await exited
+    },
     prompt: (sessionId, text) => rpc('session/prompt', { sessionId, contentBlocks: [{ type: 'text', text }] }),
     wait: (sessionId) => rpc('session/wait', { sessionId }),
     async close () {
