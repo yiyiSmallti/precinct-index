@@ -4,7 +4,7 @@
 
 ## 同步子代理
 
-`subagent({prompt})` 创建独立会话，继承调用者的工作目录、内置工具（不含插件 MCP 工具）、组织只读策略和宿主审批路径。子代理只获得自己的 prompt 与正常运行时上下文，不复制父会话历史。路由为启动环境 `ALCOVE_DEFAULT_MODEL` 的 `{provider, model, reasoningEffort?}`，缺省继承调用者路由；无效 JSON/字段在 initialize 报错，未知 provider 在实际调用时报错。压缩也使用该会话路由。`ALCOVE_TOOL_MODEL` 尚不使用。
+`subagent({prompt})` 创建独立会话，继承调用者的工作目录、内置工具（不含插件 MCP 工具）、组织只读策略和宿主审批路径。子代理只获得自己的 prompt 与正常运行时上下文，不复制父会话历史。路由为启动环境 `ALCOVE_DEFAULT_MODEL` 的 `{provider, model, reasoningEffort?}`，缺省继承调用者路由；无效 JSON/字段在 initialize 报错，未知 provider 在实际调用时报错。压缩也使用该会话路由。插件角色的工具模型路由见 [README.md](README.md)。
 
 通知与 dsh `0.2.1-rc.5` / Alcove 消费方一致：
 
@@ -30,4 +30,4 @@
 
 `web_fetch({url})` 读取 HTTP(S) 文本、HTML、JSON/XML，返回 `{url,statusCode,body:{kind,content},truncated}`，最多 64 KiB，不附搜索凭据，拒绝嵌入 URL 凭据。只连公网地址：先解析主机名，全部答案都是全局单播才放行，连接只用这组地址（不再二次解析）；回环、私网、链路本地（含云元数据 169.254.169.254）、CGNAT、保留段和映射到这些段的 IPv6 都拒绝。重定向最多跟 5 跳，每跳重新检查。HTML 用 turndown（GFM 表格）转成 Markdown（`kind: "markdown"`），去掉 script、style、`hidden`、`display:none` 等不可见内容；嵌套超过 512 层的页面原样返回（`kind: "html"`）。两个工具都把网页内容标为不可信数据，支持取消并设 30 秒请求期限。依赖 `turndown`、`@joplin/turndown-plugin-gfm`、`ipaddr.js`，从 `ALCOVE_RUNTIME_MODULES` 或本包 `node_modules` 加载。读 `HTTPS_PROXY`、`HTTP_PROXY`、`ALL_PROXY`（只支持 HTTP 代理）与 `NO_PROXY`：走代理时主机名交给代理解析（HTTPS 用 CONNECT 隧道，HTTP 用绝对 URI），本机不解析，所以 TUN 代理 fake-IP 模式（`198.18.0.0/15`）下也能用；直接写的 IP 字面量仍在本机按公网规则检查后才交给代理；`NO_PROXY` 命中的主机直连并照常检查。代理解析出的目的地由代理决定，这与 dsh 相同。
 
-本期只接入 Exa/Tavily；Alcove 的 `deepseek-official` 搜索模型 provider 不在本期实现范围，配置它会明确报错。未设置搜索环境不启用 dsh 的隐式 DeepSeek 搜索。`ALCOVE_TOOL_MODEL` 留待后续阶段；ADR 0009 第 3 期的插件 MCP 配置、工具与 sampling 行为见 [README.md](README.md)。
+本期只接入 Exa/Tavily；Alcove 的 `deepseek-official` 搜索模型 provider 不在本期实现范围，配置它会明确报错。未设置搜索环境不启用 dsh 的隐式 DeepSeek 搜索。ADR 0009 第 3 期的插件 MCP 配置、工具与 sampling 行为见 [README.md](README.md)。
