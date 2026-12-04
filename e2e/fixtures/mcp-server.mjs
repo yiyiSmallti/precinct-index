@@ -64,7 +64,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       invalidated = true
       send({ method: 'notifications/tools/list_changed' })
     }
-    reply(msg.id, msg.params.cursor === 'page-2' ? { tools: tools().slice(2) } : { tools: tools().slice(0, 2), nextCursor: 'page-2' })
+    reply(msg.id, msg.params.cursor === 'page-2' ? { tools: tools().slice(2) } : { tools: [null, 7, ...tools().slice(0, 2)], nextCursor: 'page-2' })
   } else if (msg.method === 'tools/call') {
     const { name, arguments: args } = msg.params
     if (name === 'slow') return
