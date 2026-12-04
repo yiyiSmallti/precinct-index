@@ -28,6 +28,7 @@ try {
     if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(PAGE); return }
     if (req.url === '/deep') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div>'.repeat(600) + 'deep text'); return }
     if (req.url === '/stray-close') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div></span>'.repeat(600) + 'deep text'); return }
+    if (req.url === '/stray-flood') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div></span>'.repeat(80000)); return }
     if (req.url === '/list') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<ul>' + '<li>item'.repeat(600) + '</ul>'); return }
     if (req.url === '/quoted-close') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div data-x="</div>">'.repeat(600) + 'deep text'); return }
     if (req.url === '/self-closing') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<div/>'.repeat(600) + 'deep text'); return }
@@ -155,6 +156,9 @@ try {
   s.check('a closing tag inside a quoted attribute does not hide nesting', !got.isError && JSON.parse(got.result).body.kind === 'html')
   got = await fetchCase('stray-close', base + '/stray-close', loopback)
   s.check('closing tags with no open element do not hide nesting', !got.isError && JSON.parse(got.result).body.kind === 'html')
+  let started = Date.now()
+  got = await fetchCase('stray-flood', base + '/stray-flood', loopback)
+  s.check('80000 unmatched end tags are rejected by the depth guard in under 2 s', !got.isError && JSON.parse(got.result).body.kind === 'html' && Date.now() - started < 2000)
   got = await fetchCase('list', base + '/list', loopback)
   s.check('600 unclosed <li> still convert to Markdown', !got.isError && JSON.parse(got.result).body.kind === 'markdown')
   got = await fetchCase('gzip-cut', base + '/gzip-cut', loopback)
