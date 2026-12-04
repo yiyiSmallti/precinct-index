@@ -1,74 +1,63 @@
-// e2e for M6 block 4 part C: the index runtime in org workspaces.
-//   node e2e/org.test.mjs
-// Checks: org env no longer refuses startup; PRECINCT_ORG_BLOCKED does;
-// ALCOVE_READ_ONLY guards sit on the write/edit/bash tools.
-import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import path from 'node:path'
-import os from 'node:os'
-import fs from 'node:fs'
+import assert from 'node:assert/strict'
+import { readFileSync, writeFileSync } from 'node:fs'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { createBuiltinTools } from '../lib/tools.js'
+import { indexProcess, tempHome } from './harness.mjs'
 
-const root = path.dirname(path.dirname(new URL(import.meta.url).pathname))
-let failures = 0
-const check = (name, ok, detail = '') => {
-  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? ' — ' + detail : ''}`)
-  if (!ok) failures++
-}
-
-function rpc (env, params) {
-  return new Promise((resolve) => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'idx-e2e-'))
-    const child = spawn(process.execPath, [path.join(root, 'bin.js'), '--home', home], {
-      env: { ...process.env, ...env },
-      stdio: ['pipe', 'pipe', 'pipe']
-    })
-    let buf = ''
-    const timer = setTimeout(() => { child.kill(); resolve({ timeout: true }) }, 15000)
-    child.stdout.on('data', (d) => {
-      buf += d
-      const lines = buf.split('\n')
-      buf = lines.pop()
-      for (const line of lines) {
-        if (!line.trim()) continue
-        try {
-          const msg = JSON.parse(line)
-          if (msg.id === 1) {
-            clearTimeout(timer)
-            child.kill()
-            resolve(msg)
-            return
-          }
-        } catch {}
-      }
-    })
-    child.on('exit', () => { clearTimeout(timer); resolve({ exited: true }) })
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params }) + '\n')
-  })
-}
-
-// Org variables alone no longer refuse (they need a model to fully init —
-// initialize may fail later on missing credentials, but must not fail with
-// the old "restricted" message).
 const orgEnv = {
-  PRECINCT_GATEWAY_URL: 'https://gw.example.com',
+  PRECINCT_GATEWAY_URL: 'http://127.0.0.1:9',
   PRECINCT_READ_ONLY: '1',
-  PRECINCT_CREDENTIALS_FILE: '/tmp/none',
+  PRECINCT_CREDENTIALS_FILE: 'fixture-credentials.json',
   DSH_PERMISSION_MODE: 'read-only',
   PRECINCT_WORKSPACE_OWNER: '@precinct/cloister',
   ALCOVE_CUSTOM_BASE_URL: 'http://127.0.0.1:9/v1',
-  ALCOVE_CUSTOM_MODEL: 'auto',
-  ALCOVE_CUSTOM_API_KEY: 'x'
+  ALCOVE_CUSTOM_MODEL: 'auto'
 }
-const r1 = await rpc(orgEnv, { cwd: os.tmpdir(), provider: 'custom', model: 'auto' })
-check('组织变量不再拒绝启动', !r1.timeout && !r1.exited && !(r1.error && String(r1.error.message).includes('restricted')),
-  r1.error ? String(r1.error.message).slice(0, 80) : (r1.result ? 'initialize ok' : 'no restricted error'))
 
-const r2 = await rpc({ ...orgEnv, PRECINCT_ORG_BLOCKED: '租约被收回' }, { cwd: os.tmpdir(), provider: 'custom', model: 'auto' })
-check('PRECINCT_ORG_BLOCKED 拒绝启动', Boolean(r2.error && String(r2.error.message).includes('租约被收回')),
-  r2.error ? String(r2.error.message).slice(0, 80) : 'no error')
+test('organization variables allow Index startup', { timeout: 10000 }, async (t) => {
+  const home = tempHome(t)
+  const { call } = indexProcess(t, home, orgEnv)
+  const { serverInfo } = await call('initialize', { cwd: fileURLToPath(home), provider: 'custom', model: 'auto' })
+  assert.equal(serverInfo.name, 'precinct-index')
+  await call('shutdown')
+})
 
-const tools = readFileSync(path.join(root, 'lib', 'tools.js'), 'utf8')
-const guardCount = (tools.match(/ALCOVE_READ_ONLY/g) || []).length
-check('write/edit/bash 只读守卫', guardCount >= 3, `${guardCount} guards`)
+test('an explicit organization block returns its reason', { timeout: 10000 }, async (t) => {
+  const reason = '租约被收回'
+  const { call } = indexProcess(t, tempHome(t), { ...orgEnv, PRECINCT_ORG_BLOCKED: reason })
+  await assert.rejects(call('initialize'), { code: -32030, message: `Index runtime is blocked in this workspace: ${reason}` })
+  await call('shutdown')
+})
 
-process.exit(failures ? 1 : 0)
+test('read-only workspaces reject mutations and shell calls', async (t) => {
+  const home = tempHome(t)
+  const file = new URL('note.txt', home)
+  writeFileSync(file, 'original')
+  const original = process.env.ALCOVE_READ_ONLY
+  process.env.ALCOVE_READ_ONLY = '1'
+  t.after(() => {
+    if (original === undefined) delete process.env.ALCOVE_READ_ONLY
+    else process.env.ALCOVE_READ_ONLY = original
+  })
+  const tools = createBuiltinTools({ getCwd: () => fileURLToPath(home), bridge: { live () {} } })
+  for (const [name, args] of [
+    ['write', { file_path: 'note.txt', content: 'replacement' }],
+    ['edit', { file_path: 'note.txt', old_string: 'original', new_string: 'replacement' }],
+    ['bash', { command: 'echo hello' }]
+  ]) {
+    const tool = tools.find(tool => tool.name === name)
+    await assert.rejects(tool.execute(args, {}), /只读/, name)
+  }
+  assert.equal(readFileSync(file, 'utf8'), 'original')
+})
+
+test('empty write preserves the existing file', async (t) => {
+  const home = tempHome(t)
+  const file = new URL('note.txt', home)
+  writeFileSync(file, 'original')
+  const tools = createBuiltinTools({ getCwd: () => fileURLToPath(home) })
+  const write = tools.find(tool => tool.name === 'write')
+  await assert.rejects(write.execute({ file_path: 'note.txt', content: '' }, {}), /empty content/i)
+  assert.equal(readFileSync(file, 'utf8'), 'original')
+})
