@@ -9,7 +9,7 @@
 7. **新会话调用 `session/resume` 崩溃退出**。[首轮回归](./session.test.mjs) 模拟 Alcove 首发前调用 `session/resume`，要求返回 JSON-RPC `-32004` 后同一进程仍能完成首轮。
 8. **会话恢复丢失上下文或重复重放**。[重启回归](./session.test.mjs) 检查文本历史、最大整数 `seq` 及标题去重。诊断工具续跑时还需检查 `events.jsonl` 的 `tool-call` 和 `tool/result` 是否配对，并确认下一轮请求携带它们。
 9. **取消回合时未撤回悬挂的审批/提问**：宿主通过 `alcove-bridge/1` 调 `session.cancel` 中止正在等待用户点击的审批或提问时，未向宿主发 `request.cancel` 通知关闭卡片。
-10. **`SOUL.md`、`AGENTS.md` 与第一方插件上下文缺失**：未读取 `ALCOVE_SOUL_FILE`、未拼装 `alcove:baseline`、未按需读取 `ALCOVE_PERSONAL_HOME/AGENTS.md` 及 `skills/`，或存在 `ORIEL_HOST(_TOKEN)` / `PRECINCT_*_CLI` 时漏挂工具与技能或泄露 `ORIEL_HOST_TOKEN`。
+10. **`SOUL.md`、`AGENTS.md` 与第一方插件上下文缺失**。[受管理 CLI 回归](./managed-cli.test.mjs) 按 precinct-cli `providers.json` 的变量名配好六个 CLI，要求系统提示里六个技能都在。其余仍需核对：未读取 `ALCOVE_SOUL_FILE`、未拼装 `alcove:baseline`、未按需读取 `ALCOVE_PERSONAL_HOME/AGENTS.md` 及 `skills/`，或存在 `ORIEL_HOST(_TOKEN)` / `PRECINCT_*_CLI` 时漏挂工具与技能或泄露 `ORIEL_HOST_TOKEN`。
 11. **插件技能目录漏读或越权**：未读取 `ALCOVE_PLUGIN_SKILL_DIRS`（按系统路径分隔符拆分）里的技能；把 `disable-model-invocation: true` 的技能列进系统提示；同名时插件技能盖过项目或个人技能；用户输入 `/name` 时没把该技能正文和所在目录放进本轮消息，或会话恢复后丢了这段展开。跨运行时验收在 Alcove 的 `e2e/multiruntime_test.go`。
 12. **子代理上下文、路由或权限串线**：子代理误带父会话历史，忽略 `ALCOVE_DEFAULT_MODEL` 的 `{provider, model, reasoningEffort?}`，未设置时未继承当前会话路由，或绕过现有工具、只读守卫和宿主审批。无效路由须明确报错，不能偷偷回退。`ALCOVE_TOOL_MODEL` 本期尚不使用。
 13. **同步子代理的生命周期错序**：父模型提前续跑、`session/wait` 在子孙代理结束前返回、取消父会话后子孙代理继续调用模型/工具，或悬挂审批使取消无法收尾。子代理失败必须回传，不能伪装成成功。
