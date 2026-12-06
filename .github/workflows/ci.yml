@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS runs the bash tool under sandbox-exec; Linux runs it plain.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      # Alcove supplies pi-ai through ALCOVE_RUNTIME_MODULES; test against the
+      # version its installer ships.
+      - uses: actions/checkout@v4
+        with:
+          repository: yiyiSmallti/precinct-alcove
+          path: .deps/precinct-alcove
+          sparse-checkout: installer/stage-runtime.sh
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install the runtime modules Alcove supplies
+        run: |
+          pi_ai=$(sed -n 's/^PI_AI_VERSION=//p' .deps/precinct-alcove/installer/stage-runtime.sh)
+          test -n "$pi_ai"
+          mkdir -p "$RUNNER_TEMP/modules" && cd "$RUNNER_TEMP/modules"
+          npm init -y >/dev/null
+          deps=$(node -p 'Object.entries(require(process.argv[1]).dependencies || {}).map(([k, v]) => k + "@" + v).join(" ")' "$GITHUB_WORKSPACE/package.json")
+          npm i --no-audit --no-fund "@earendil-works/pi-ai@$pi_ai" $deps
+      - name: e2e
+        env:
+          ALCOVE_RUNTIME_MODULES: ${{ runner.temp }}/modules/node_modules
+        run: npm test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-report-${{ matrix.os }}
+          path: e2e/report/
