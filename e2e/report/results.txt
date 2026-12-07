@@ -74,12 +74,16 @@ PASS  deepseek-official: the model's answers come back as content, one section p
 PASS  deepseek-official: cited pages come first, then searched ones, deduplicated and bounded
 PASS  deepseek-official: search key is absent from child env and events
 PASS  deepseek-official: a reply without a search is a tool error, not results
+PASS  deepseek-official: every query's cited page outranks searched pages under the source limit
+PASS  deepseek-official: one query failing ends the other model call too
 PASS  alcove-model-responses: model search offers web_search and web_fetch
 PASS  alcove-model-responses: one model call per query, with the key, the model and its web_search tool
 PASS  alcove-model-responses: the model's answers come back as content, one section per query
 PASS  alcove-model-responses: cited pages come first, then searched ones, deduplicated and bounded
 PASS  alcove-model-responses: search key is absent from child env and events
 PASS  alcove-model-responses: a reply without a search is a tool error, not results
+PASS  alcove-model-responses: every query's cited page outranks searched pages under the source limit
+PASS  alcove-model-responses: one query failing ends the other model call too
 PASS  model search without a model is rejected through initialize
 PASS  error: provider failure is a tool error without echoed key
 PASS  invalid: provider failure is a tool error without echoed key
