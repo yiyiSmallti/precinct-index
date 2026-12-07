@@ -8,7 +8,7 @@ Precinct 系列组件之一，总览与跨项目协议见 [precinct-charter](htt
 
 Index 提供同步 `subagent({prompt})`：独立上下文，共用内置工具与审批路径（不暴露插件 MCP 工具），完成后才把答案交回父模型。子代理使用 `ALCOVE_DEFAULT_MODEL` 的 `{provider, model, reasoningEffort?}`；未设置时继承会话路由。`session/wait` 等待整棵代理树，宿主 `session.cancel` 会取消子孙代理及待决审批。
 
-设置 `ALCOVE_WEB_SEARCH={"provider":"alcove-exa"|"alcove-tavily","baseURL":"…"}` 和 `ALCOVE_WEB_SEARCH_KEY` 后提供 `web_search({queries:[…]})`、`web_fetch({url})`。key 在启动时从环境删除，不传给 shell 子进程；`baseURL` 可指向本地假 provider。未配置或缺 key 时不注册这两个工具。
+设置 `ALCOVE_WEB_SEARCH={"provider":"alcove-exa"|"alcove-tavily","baseURL":"…"}`（搜索 API）或 `{"provider":"deepseek-official"|"alcove-model-responses","baseURL":"…/v1","model":"…"}`（用会联网搜索的模型：Anthropic Messages 的 web_search 工具或 OpenAI Responses 的 web_search 工具）和 `ALCOVE_WEB_SEARCH_KEY` 后提供 `web_search({queries:[…]})`、`web_fetch({url})`。key 在启动时从环境删除，不传给 shell 子进程；`baseURL` 可指向本地假 provider。未配置或缺 key 时不注册这两个工具。
 
 ## 插件会话
 
