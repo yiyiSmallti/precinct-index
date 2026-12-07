@@ -19,6 +19,9 @@ let failure
 try {
   const requests = []
   let mode = 'ok'
+  let modelMode = 'ok'
+  let siblingHeld = false
+  let siblingClosed = false
   let waiting = false
   let cancelled = false
   provider = http.createServer(async (req, res) => {
@@ -37,6 +40,49 @@ try {
     // Gzip headers and half a body, then the connection drops.
     if (req.url === '/gzip-cut') { res.writeHead(200, { 'content-type': 'text/html', 'content-encoding': 'gzip' }); res.write(zlib.gzipSync(PAGE.repeat(50)).subarray(0, 40), () => res.destroy()); return }
     if (req.url === '/loop') { res.writeHead(302, { location: '/loop' }); res.end(); return }
+    // Models that search (Alcove's 用模型搜索): Anthropic Messages and OpenAI Responses.
+    if (req.url === '/v1/messages' || req.url === '/v1/responses') {
+      const body = JSON.parse(raw)
+      const query = req.url === '/v1/messages' ? body.messages[0].content.replace('Perform a web search for the query: ', '') : /Search the web for: (.*)/.exec(body.input)?.[1]
+      if (modelMode === 'fail-one') {
+        // beta is held open; alpha fails once beta is in, so beta is the sibling left running.
+        if (query === 'beta') { siblingHeld = true; res.on('close', () => { siblingClosed = true }); return }
+        try { await until(() => siblingHeld, 'sibling model request') } catch {}
+        res.writeHead(429); res.end(`busy ${key}`); return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (modelMode === 'no-search') {
+        res.end(JSON.stringify(req.url === '/v1/messages'
+          ? { type: 'message', role: 'assistant', content: [{ type: 'text', text: 'From memory only.' }] }
+          : { object: 'response', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'From memory only.', annotations: [] }] }] }))
+        return
+      }
+      // flood: eight searched pages per query, more than the source limit holds.
+      const found = modelMode === 'flood'
+        ? Array.from({ length: 8 }, (_, i) => ({ url: `https://example.test/found-${query}-${i}`, title: `Found ${query} ${i}` }))
+        : [{ url: 'https://example.test/shared', title: 'Shared' }, { url: `https://example.test/found-${query}`, title: `Found ${query}` }]
+      // Like OpenAI's: a web_search_call lists its sources only when include asks for them.
+      const listSources = Array.isArray(body.include) && body.include.includes('web_search_call.action.sources')
+      res.end(JSON.stringify(req.url === '/v1/messages'
+        ? {
+            type: 'message',
+            role: 'assistant',
+            content: [
+              { type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query } },
+              { type: 'web_search_tool_result', tool_use_id: 'srvtoolu_1', content: found.map((f) => ({ type: 'web_search_result', url: f.url, title: f.title, encrypted_content: 'x'.repeat(2000), page_age: '2026-11-01' })) },
+              { type: 'text', text: `Messages answer for ${query}.`, citations: [{ type: 'web_search_result_location', url: `https://example.test/cited-${query}`, title: `Cited ${query}`, cited_text: 'cited text', encrypted_index: 'x' }] }
+            ]
+          }
+        : {
+            object: 'response',
+            status: 'completed',
+            output: [
+              { type: 'web_search_call', id: 'ws_1', status: 'completed', action: { type: 'search', query, ...(listSources ? { sources: found.map((f) => ({ type: 'url', url: f.url })) } : {}) } },
+              { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `Responses answer for ${query}.`, annotations: [{ type: 'url_citation', url: `https://example.test/cited-${query}`, title: `Cited ${query}`, start_index: 0, end_index: 9 }] }] }
+            ]
+          }))
+      return
+    }
     if (mode === 'wait') {
       waiting = true
       res.on('close', () => { cancelled = true })
@@ -103,6 +149,83 @@ try {
     await rt.close()
     await model.close()
   }
+
+  for (const [name, route] of [['deepseek-official', '/v1/messages'], ['alcove-model-responses', '/v1/responses']]) {
+    requests.length = 0
+    let advertised = false
+    let result, childEnv
+    model = await modelServer((body, res) => {
+      advertised = ['web_search', 'web_fetch'].every((name) => body.tools.some((t) => t.function.name === name))
+      const results = toolResults(body)
+      if (results.length === 0) call(res, 'web_search', { queries: ['alpha', 'beta'] }, 'search')
+      else if (results.length === 1) { result = JSON.parse(textOf(results[0].content)); call(res, 'bash', { command: envCommand, sandbox_permissions: 'danger-full-access', justification: 'Check fake search key removal in a child process' }, 'env-check') }
+      else { childEnv = textOf(results[1].content); answer(res, 'model search complete') }
+    })
+    rt = await runtime(s, model, { ...bridge.env, ALCOVE_WEB_SEARCH: JSON.stringify({ provider: name, baseURL: base + '/v1', model: 'search-model' }), ALCOVE_WEB_SEARCH_KEY: key })
+    await rt.prompt(name, 'search with a model')
+    await rt.wait(name)
+    s.check(`${name}: model search offers web_search and web_fetch`, advertised)
+    const asked = requests.filter((r) => r.path === route)
+    const messages = route === '/v1/messages'
+    s.check(`${name}: one model call per query, with the key, the model and its web_search tool`, asked.length === 2 && asked.every((r) => r.body.model === 'search-model' && (messages
+      ? r.headers['x-api-key'] === key && r.headers['anthropic-version'] && r.body.tools[0].type === 'web_search_20250305'
+      : r.headers.authorization === `Bearer ${key}` && !r.headers['x-api-key'] && r.body.tools[0].type === 'web_search' && r.body.include?.includes('web_search_call.action.sources'))))
+    const label = messages ? 'Messages' : 'Responses'
+    s.check(`${name}: the model's answers come back as content, one section per query`, result?.content?.includes(`## alpha\n\n${label} answer for alpha.`) && result.content.includes(`## beta\n\n${label} answer for beta.`))
+    const urls = result?.sources?.map((x) => x.url) ?? []
+    s.check(`${name}: cited pages come first, then searched ones, deduplicated and bounded`, urls[0] === 'https://example.test/cited-alpha' && urls[1] === 'https://example.test/cited-beta' && urls.includes('https://example.test/found-beta') && urls.filter((u) => u === 'https://example.test/shared').length === 1 && urls.length === 5 && result.truncated === false)
+    s.check(`${name}: search key is absent from child env and events`, childEnv === 'KEY_ABSENT' && !JSON.stringify(rt.frames).includes(key) && !rt.stderr.includes(key))
+    await rt.close()
+    await model.close()
+
+    modelMode = 'no-search'
+    let toolError
+    model = await modelServer((body, res) => {
+      if (!toolResults(body).length) call(res, 'web_search', { queries: ['alpha'] })
+      else { toolError = textOf(toolResults(body).at(-1).content); answer(res, 'error received') }
+    })
+    rt = await runtime(s, model, { ALCOVE_WEB_SEARCH: JSON.stringify({ provider: name, baseURL: base + '/v1', model: 'search-model' }), ALCOVE_WEB_SEARCH_KEY: key })
+    await rt.prompt(`${name}-no-search`, 'search with a model that cannot')
+    await rt.wait(`${name}-no-search`)
+    s.check(`${name}: a reply without a search is a tool error, not results`, toolError?.includes('answered without searching') && rt.frames.some((m) => event(m, 'tool/result') && m.params.event.data.message.isError))
+    await rt.close()
+    await model.close()
+
+    // One web_search of alpha and beta through a fresh runtime; what the tool returned.
+    const searchBoth = async (label) => {
+      let out
+      model = await modelServer((body, res) => {
+        if (!toolResults(body).length) call(res, 'web_search', { queries: ['alpha', 'beta'] })
+        else { out = textOf(toolResults(body).at(-1).content); answer(res, 'searched') }
+      })
+      rt = await runtime(s, model, { ALCOVE_WEB_SEARCH: JSON.stringify({ provider: name, baseURL: base + '/v1', model: 'search-model' }), ALCOVE_WEB_SEARCH_KEY: key })
+      await rt.prompt(label, 'search alpha and beta with a model')
+      await rt.wait(label)
+      return out
+    }
+
+    modelMode = 'flood'
+    let flooded
+    try { flooded = JSON.parse(await searchBoth(`${name}-flood`)) } catch {}
+    const floodUrls = flooded?.sources?.map((x) => x.url) ?? []
+    s.check(`${name}: every query's cited page outranks searched pages under the source limit`, floodUrls[0] === 'https://example.test/cited-alpha' && floodUrls[1] === 'https://example.test/cited-beta' && floodUrls.length === 8 && flooded.truncated === true)
+    await rt.close()
+    await model.close()
+
+    modelMode = 'fail-one'
+    siblingHeld = false
+    siblingClosed = false
+    const failed = await searchBoth(`${name}-fail-one`)
+    let closed = true
+    try { await until(() => siblingClosed, 'sibling model request closes') } catch { closed = false }
+    s.check(`${name}: one query failing ends the other model call too`, failed?.includes('HTTP 429') && !failed.includes(key) && closed)
+    modelMode = 'ok'
+    await rt.close()
+    await model.close()
+  }
+  let noModel
+  try { await runtime(s, model, { ALCOVE_WEB_SEARCH: JSON.stringify({ provider: 'alcove-model-responses', baseURL: base + '/v1' }), ALCOVE_WEB_SEARCH_KEY: key }) } catch (err) { noModel = err.message }
+  s.check('model search without a model is rejected through initialize', noModel?.includes('needs a model') && !noModel.includes(key))
 
   for (const nextMode of ['error', 'invalid']) {
     mode = nextMode

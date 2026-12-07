@@ -1,9 +1,39 @@
-node e2e/org.test.mjs
-PASS  组织变量不再拒绝启动 — initialize ok
-PASS  PRECINCT_ORG_BLOCKED 拒绝启动 — Index runtime is blocked in this workspace: 租约被收回
-PASS  write/edit/bash 只读守卫 — 3 guards
-
-node e2e/subagents.test.mjs
+npm test · Darwin/arm64 · node v24.22.1 · 2026-12-07
+PASS  all six managed CLIs are offered under the config names precinct-cli sets
+PASS  servers start lazily (initialize alone does not spawn)
+PASS  original names and complete JSON schemas reach model, including paginated tools
+PASS  text blocks round-trip as joined text
+PASS  initialize version and sampling capability precede initialized and tools/list
+PASS  sampling without an in-flight call is rejected with -32600
+PASS  configured cwd/env overlay is used; inherited credential variables and config path are removed
+PASS  bad command and crash on initialize are logged without breaking healthy session
+PASS  name clashes receive server prefix, truncated aliases remain unique
+PASS  prefixed calls dispatch to original name and owning server
+PASS  sampling uses session model and route, no tools/thinking, exact token limit and text/system messages
+PASS  sampling reply returns assistant content/model/stopReason to tool, without a separate UI message
+PASS  image reaches durable result and the next real model request
+PASS  isError is recorded as tool failure with text retained
+PASS  subagent model receives no plugin tools
+PASS  list_changed adds/removes tools before next model step, including invalidation during pagination
+PASS  ordinary tool children do not inherit ALCOVE_MCP_CONFIG
+PASS  servers are shared across sessions, config is read only once
+PASS  queued cancellation settles without invoking server or overtaking active sampling
+PASS  concurrent sessions receive their own sampling results
+PASS  cancel sends notifications/cancelled for in-flight request and ends turn
+PASS  server ignoring cancellation is restarted and serves the next call
+PASS  sampling from a cancelled call is refused and never reaches the next session
+PASS  cancel aborts sampling HTTP as well as parent MCP call
+PASS  shutdown kills healthy and crashed server descendants
+PASS  session resume preserves image model content
+PASS  read-only exposes only explicit readOnlyHint true (false and missing hints hidden)
+PASS  SIGTERM closes server process tree
+PASS  stdin EOF closes server process tree
+PASS  session cancellation settles even during shared server initialization
+PASS  hung initialize times out, logs and kills its tree while healthy tools remain available
+PASS  server exit during tools/call becomes tool error without breaking the model loop
+PASS  concurrent refresh failure skips server for every waiting session
+PASS  invalid config is logged and leaves built-in session usable
+PASS  fake model had no handler errors
 PASS  session/wait stays pending while subagent runs
 PASS  subagent final answer reaches the parent synchronously
 PASS  ALCOVE_DEFAULT_MODEL selects child route and isolated context
@@ -22,8 +52,6 @@ PASS  cancel settles a child even while bridge handshake is pending
 PASS  child model failure is reported to the parent and UI
 PASS  subagent inherits read-only tool guard
 PASS  invalid default route is rejected through initialize
-
-node e2e/web.test.mjs
 PASS  unset search env exposes neither web_search nor web_fetch
 PASS  orphan search key is deleted before shell child starts
 PASS  missing key exposes neither web_search nor web_fetch
@@ -40,6 +68,23 @@ PASS  alcove-tavily: results are mapped, bounded and deduplicated
 PASS  alcove-tavily: web_fetch reads page without search credentials
 PASS  alcove-tavily: HTML comes back as Markdown without hidden or script text
 PASS  alcove-tavily: search key is absent from child env and events
+PASS  deepseek-official: model search offers web_search and web_fetch
+PASS  deepseek-official: one model call per query, with the key, the model and its web_search tool
+PASS  deepseek-official: the model's answers come back as content, one section per query
+PASS  deepseek-official: cited pages come first, then searched ones, deduplicated and bounded
+PASS  deepseek-official: search key is absent from child env and events
+PASS  deepseek-official: a reply without a search is a tool error, not results
+PASS  deepseek-official: every query's cited page outranks searched pages under the source limit
+PASS  deepseek-official: one query failing ends the other model call too
+PASS  alcove-model-responses: model search offers web_search and web_fetch
+PASS  alcove-model-responses: one model call per query, with the key, the model and its web_search tool
+PASS  alcove-model-responses: the model's answers come back as content, one section per query
+PASS  alcove-model-responses: cited pages come first, then searched ones, deduplicated and bounded
+PASS  alcove-model-responses: search key is absent from child env and events
+PASS  alcove-model-responses: a reply without a search is a tool error, not results
+PASS  alcove-model-responses: every query's cited page outranks searched pages under the source limit
+PASS  alcove-model-responses: one query failing ends the other model call too
+PASS  model search without a model is rejected through initialize
 PASS  error: provider failure is a tool error without echoed key
 PASS  invalid: provider failure is a tool error without echoed key
 PASS  web_fetch refuses non-public address (loopback-ip)
@@ -51,10 +96,19 @@ PASS  web_fetch follows a redirect after checking the new address
 PASS  web_fetch refuses a redirect into a non-public address
 PASS  web_fetch stops a redirect loop
 PASS  deeply nested HTML comes back unconverted
+PASS  self-closing non-void tags count toward the depth guard
+PASS  a closing tag inside a quoted attribute does not hide nesting
+PASS  closing tags with no open element do not hide nesting
+PASS  80000 unmatched end tags are rejected by the depth guard in under 2 s
+PASS  600 unclosed <li> still convert to Markdown
+PASS  a gzip response cut short fails the fetch instead of hanging
 PASS  web_fetch sends a hostname to HTTP_PROXY without resolving it
 PASS  web_fetch tunnels HTTPS by hostname through HTTPS_PROXY
 PASS  a private literal address is refused before reaching the proxy
 PASS  NO_PROXY hosts go direct and are checked locally
+PASS  an IPv6 literal HTTP_PROXY is reached
+PASS  HTTPS to an IP literal via a proxy verifies the certificate against that IP
+PASS  session cancel ends a stalled proxy TLS handshake
+PASS  an unusable proxy does not stop Index when web tools are off
 PASS  session cancel aborts provider HTTP and settles wait
 PASS  unsupported search provider is rejected through initialize
-
