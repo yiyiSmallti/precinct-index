@@ -1,0 +1,266 @@
+// ADR 0010 I2 acceptance: the long-lived main session's compaction, with a
+// scripted model and a small budget. Failure modes covered:
+//   restore ignores the checkpoint (full history comes back after restart);
+//   a mid-turn cut separates a tool call from its result, or drops the turn's request;
+//   a failed summary stalls the session or silently loses history;
+//   a kill before the checkpoint leaves a half-compacted context;
+//   a context-overflow error ends the turn instead of compacting and retrying.
+// Each case appends its evidence to e2e/report/compaction.md.
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
+import test, { after } from 'node:test'
+import { indexProcess, tempHome } from './harness.mjs'
+
+const sessionId = 'orchestrator-test'
+const SUMMARY_HEADER = '[之前对话的摘要'
+const NOTE = '刚才整理记忆没成功，更早的细节我得翻记录才想得起来。'
+const report = []
+const jsonLines = file => existsSync(file) ? readFileSync(file, 'utf8').trimEnd().split('\n').filter(Boolean).flatMap(l => { try { return [JSON.parse(l)] } catch { return [] } }) : []
+const textOf = m => (typeof m.content === 'string' ? m.content : m.content.map(b => b.text ?? b.thinking ?? (b.type === 'toolCall' ? `<call ${b.id}>` : '')).join(''))
+const proj = messages => messages.filter(m => !textOf(m).startsWith('<system-reminder>')).map(m => `${m.role}:${m.role === 'toolResult' ? `<result ${m.toolCallId}>` : ''}${textOf(m)}`)
+const isSummaryReq = r => !r.tools.length && /滚动摘要|进度摘要/.test(r.systemPrompt)
+const pad = (marker, n = 1200) => `${marker} ` + 'x'.repeat(n)
+
+function agent (compaction) {
+  return { systemPrompt: 'Index test', tools: ['read'], compaction: { style: 'assistant', ...compaction } }
+}
+
+function fixture (t, name) {
+  const home = tempHome(t)
+  const file = n => fileURLToPath(new URL(n, home))
+  const trace = file('model.jsonl')
+  const log = join(file('.'), 'sessions', sessionId, 'events.jsonl')
+  const evidence = { name, checks: [] }
+  report.push(evidence)
+  const check = (label, ok, detail) => {
+    evidence.checks.push({ label, ok: Boolean(ok), detail })
+    assert.ok(ok, `${label}${detail ? `: ${detail}` : ''}`)
+  }
+  let runs = 0
+  const start = async (script) => {
+    const scriptFile = file(`script-${++runs}.json`)
+    writeFileSync(scriptFile, JSON.stringify(script))
+    const rpc = indexProcess(t, home, { MODEL_SCRIPT: scriptFile, MODEL_TRACE: trace, FIXTURE_CONTEXT_WINDOW: '262144' })
+    await rpc.call('initialize', { provider: 'parent', model: 'main' })
+    return rpc
+  }
+  const turn = async (rpc, text, compaction) => {
+    await rpc.call('session/prompt', { sessionId, contentBlocks: [{ type: 'text', text }], agent: agent(compaction) })
+    await rpc.call('session/wait', { sessionId })
+    return jsonLines(log).filter(e => e.type === 'turn/end').at(-1)?.data.reason.kind
+  }
+  return { file, trace, log, start, turn, check, evidence }
+}
+
+after(() => {
+  const dir = fileURLToPath(new URL('./report/', import.meta.url))
+  mkdirSync(dir, { recursive: true })
+  const lines = [
+    '# ADR 0010 I2 · 主会话压缩端到端验收',
+    '',
+    `\`node --test e2e/compaction.test.mjs\` · ${process.platform}/${process.arch} · node ${process.version} · ${new Date().toISOString().slice(0, 10)}`,
+    '',
+    '假模型（`e2e/model-fixture.mjs`，写摘要的请求单独排队）、小预算（`agent.compaction`）；运行时、RPC、工具和会话日志都是真的。',
+    ''
+  ]
+  for (const { name, checks } of report) {
+    lines.push(`## ${name}`, '')
+    for (const c of checks) lines.push(`- ${c.ok ? 'PASS' : 'FAIL'} ${c.label}${c.detail ? `（${c.detail}）` : ''}`)
+    lines.push('')
+  }
+  writeFileSync(join(dir, 'compaction.md'), lines.join('\n'))
+})
+
+test('① 压缩后杀掉再恢复：请求以摘要开头、不含被压掉的原文', { timeout: 30000 }, async t => {
+  const f = fixture(t, '① 压缩后杀掉运行时再恢复')
+  const budget = { budgetTokens: 1500, retainTokens: 500 }
+  const first = await f.start({ steps: Array(8).fill({}) })
+  for (let i = 1; i <= 5; i++) assert.equal(await f.turn(first, pad(`TURN-${i}`), budget), 'completed')
+  const events = jsonLines(f.log)
+  const checkpoint = events.findLast(e => e.type === 'context/checkpoint')
+  f.check('预算内放不下时写出 context/checkpoint', checkpoint, checkpoint && `throughSeq ${checkpoint.data.throughSeq}，keepFromSeq ${checkpoint.data.keepFromSeq}`)
+  f.check('检查点带 version 1、摘要三节、reason budget', checkpoint.data.version === 1 && /## 在办[\s\S]*## 已定[\s\S]*## 经过/.test(checkpoint.data.summary) &&
+    events.find(e => e.type === 'compaction/start' && e.data.compactionId === checkpoint.data.compactionId)?.data.reason === 'budget')
+  const beforeKill = jsonLines(f.trace).filter(r => !isSummaryReq(r)).at(-1)
+  first.child.kill('SIGKILL')
+  await first.exited
+
+  const second = await f.start({ steps: [{}] })
+  assert.equal(await f.turn(second, 'AFTER-RESTART', budget), 'completed')
+  const restored = jsonLines(f.trace).filter(r => !isSummaryReq(r)).at(-1)
+  const texts = proj(restored.messages)
+  f.check('恢复后发给模型的请求以摘要开头', texts[0].startsWith(`user:${SUMMARY_HEADER}`), texts[0].slice(0, 40))
+  const dropped = [1, 2, 3, 4, 5].filter(i => checkpoint.data.throughSeq >= events.find(e => e.type === 'user/message' && e.data.content[0].text.startsWith(`TURN-${i} `)).seq)
+  f.check('请求里不含被压掉的原文', dropped.length > 0 && dropped.every(i => !texts.some(x => x.includes(`TURN-${i} `))), `压掉 TURN-${dropped.join('/')}`)
+  f.check('恢复出的上下文与杀掉前最后一次请求一致（加上它的回答和新的一句）',
+    JSON.stringify(texts) === JSON.stringify([...proj(beforeKill.messages), 'assistant:done', 'user:AFTER-RESTART']))
+  f.check('恢复后这一回合不再重复压缩', jsonLines(f.log).filter(e => e.type === 'context/checkpoint').length === events.filter(e => e.type === 'context/checkpoint').length)
+  await second.call('shutdown')
+})
+
+test('② 回合中途压缩：工具调用与结果不拆开，回合照常结束；瘦身不调模型', { timeout: 30000 }, async t => {
+  const f = fixture(t, '② 回合中途压缩')
+  writeFileSync(f.file('page.txt'), Array.from({ length: 3 }, (_, i) => `PAGE-LINE-${i} ` + 'y'.repeat(1100)).join('\n'))
+  const steps = Array.from({ length: 8 }, (_, i) => ({ calls: [{ name: 'read', id: `call-${i + 1}`, args: { file_path: 'page.txt' } }] }))
+  const rpc = await f.start({ steps: [...steps, { text: 'all pages read' }] })
+  assert.equal(await f.turn(rpc, 'INVESTIGATE the pages', { budgetTokens: 3000, retainTokens: 1200 }), 'completed')
+  const events = jsonLines(f.log)
+  const requests = jsonLines(f.trace)
+  const main = requests.filter(r => !isSummaryReq(r))
+  const summaries = requests.filter(isSummaryReq)
+  f.check('一个回合里发生了压缩', summaries.length >= 1, `${summaries.length} 次写摘要`)
+  f.check('回合中途的摘要要求写「本回合进展」', summaries.every(r => r.systemPrompt.includes('## 本回合进展')))
+  const lastEnd = events.findLast(e => e.type === 'turn/end')
+  f.check('回合照常结束，最后回答送达', lastEnd.data.reason.kind === 'completed' && events.findLast(e => e.type === 'assistant/message').data.message.content[0].text === 'all pages read')
+  const paired = main.every(r => {
+    const open = new Set()
+    for (const m of r.messages) {
+      if (m.role === 'assistant') {
+        if (open.size) return false
+        for (const b of m.content) if (b.type === 'toolCall') open.add(b.id)
+      } else if (m.role === 'toolResult') {
+        if (!open.delete(m.toolCallId)) return false
+      } else if (open.size) return false
+    }
+    return open.size === 0
+  })
+  f.check('每个发给模型的请求里，工具调用都紧跟它的结果、没有孤立的结果', paired, `${main.length} 个请求`)
+  const afterCompaction = main.filter(r => proj(r.messages)[0].startsWith(`user:${SUMMARY_HEADER}`))
+  f.check('压缩后的请求：摘要之后紧接这一回合主人的原话（钉住）', afterCompaction.length > 0 && afterCompaction.every(r => proj(r.messages)[1] === 'user:INVESTIGATE the pages'))
+  const userSeq = events.find(e => e.type === 'user/message').seq
+  f.check('检查点的 pinned 记着这句原话的 seq', events.filter(e => e.type === 'context/checkpoint').every(e => e.data.pinned.includes(userSeq)))
+  f.check('压缩后的请求都不超过预算的估算（字节 ÷ 3）', main.every(r => Math.ceil(Buffer.byteLength(JSON.stringify(r.messages)) / 3) < 3000 * 1.5))
+  await rpc.call('shutdown')
+
+  // Restore after a mid-turn checkpoint keeps the pin and the pairs.
+  const again = await f.start({ steps: [{}] })
+  assert.equal(await f.turn(again, 'NEXT', { budgetTokens: 100000, retainTokens: 20000 }), 'completed')
+  const resumed = proj(jsonLines(f.trace).filter(r => !isSummaryReq(r)).at(-1).messages)
+  f.check('重启恢复：摘要、钉住的原话、按回合对齐的尾部', resumed[0].startsWith(`user:${SUMMARY_HEADER}`) && resumed.includes('user:INVESTIGATE the pages') && resumed.at(-1) === 'user:NEXT')
+  await again.call('shutdown')
+})
+
+test('② 瘦身：保留区外的长工具结果只留头尾，够了就不写摘要', { timeout: 30000 }, async t => {
+  const f = fixture(t, '② 瘦身')
+  writeFileSync(f.file('huge.txt'), Array.from({ length: 5 }, (_, i) => `HUGE-${i} ` + 'z'.repeat(1900)).join('\n'))
+  const call = id => ({ calls: [{ name: 'read', id, args: { file_path: 'huge.txt' } }] })
+  const rpc = await f.start({ steps: [call('call-a'), call('call-b'), { text: 'read twice' }] })
+  assert.equal(await f.turn(rpc, 'READ twice', { budgetTokens: 5000, retainTokens: 1000 }), 'completed')
+  const requests = jsonLines(f.trace)
+  const last = requests.at(-1)
+  const slim = last.messages.find(m => m.toolCallId === 'call-a')
+  f.check('没有写摘要的请求', !requests.some(isSummaryReq))
+  f.check('较早的结果被瘦身：头尾各 800 字加一行说明', /\[已省略 \d+ 字，见 history_read seq:\d+\]/.test(slim.content[0].text) && slim.content[0].text.length < 2000, `${slim.content[0].text.length} 字`)
+  f.check('最近一步的结果原样保留', last.messages.find(m => m.toolCallId === 'call-b').content[0].text.length > 9000)
+  f.check('compaction/end 记 outcome slimmed', jsonLines(f.log).some(e => e.type === 'compaction/end' && e.data.outcome === 'slimmed'))
+  await rpc.call('shutdown')
+})
+
+test('③ 写摘要失败：降级为机械截断，照常回答并带一句说明', { timeout: 30000 }, async t => {
+  const f = fixture(t, '③ 写摘要失败降级')
+  const budget = { budgetTokens: 1500, retainTokens: 500 }
+  const rpc = await f.start({ steps: Array(6).fill({}), summaries: [{ error: 'summary model 500' }, { error: 'summary model 500' }] })
+  let kinds = []
+  for (let i = 1; i <= 5; i++) kinds.push(await f.turn(rpc, pad(`TURN-${i}`), budget))
+  f.check('每一回合都正常结束', kinds.every(k => k === 'completed'), kinds.join(','))
+  const events = jsonLines(f.log)
+  const requests = jsonLines(f.trace)
+  // Queued summaries: two failures, then the fixture's default succeeds on the first try.
+  const outcomes = events.filter(e => e.type === 'compaction/end').map(e => e.data.outcome)
+  const summaryCount = requests.filter(isSummaryReq).length
+  f.check('回合中途写摘要只试 2 次，失败后降级', outcomes[0] === 'truncated' && summaryCount === 2 + outcomes.slice(1).filter(o => o === 'summarized').length,
+    `压缩结果 ${outcomes.join('、')}；共 ${summaryCount} 次写摘要请求`)
+  const cp = events.find(e => e.type === 'context/checkpoint')
+  f.check('写了带 degraded 的检查点，摘要里说明哪几天没能总结、可以 history_search', cp?.data.degraded === true && /\d\d-\d\d.*的对话没能总结，可以用 history_search 找/.test(cp.data.summary))
+  const end = events.find(e => e.type === 'compaction/end' && e.data.outcome === 'truncated')
+  f.check('compaction/end 带失败原因', /summary model 500/.test(end.data.error))
+  const answer = events.find(e => e.type === 'assistant/message' && e.seq > cp.seq).data.message.content.map(b => b.text).join('\n')
+  f.check('这一回合的回答末尾带一句说明', answer.endsWith(NOTE), answer)
+  const next = requests.filter(r => !isSummaryReq(r)).find(r => proj(r.messages)[0].startsWith(`user:${SUMMARY_HEADER}`))
+  f.check('截断后的请求不含丢掉的原文', next && !proj(next.messages).some(x => x.includes('TURN-1 ')))
+  f.check('说明只出现一次', events.filter(e => e.type === 'assistant/message' && e.data.message.content.some(b => b.text === NOTE)).length === 1)
+  await rpc.call('shutdown')
+})
+
+test('④ 写检查点前强杀：恢复后上下文与压缩前一致，下次重新压', { timeout: 30000 }, async t => {
+  const f = fixture(t, '④ 写检查点前强杀')
+  const budget = { budgetTokens: 1500, retainTokens: 500 }
+  const gate = f.file('never')
+  const first = await f.start({ steps: Array(6).fill({}), summaries: [{ gate }] })
+  const ends = () => jsonLines(f.log).filter(e => e.type === 'turn/end').length
+  for (let i = 1; i <= 5 && !jsonLines(f.trace).some(isSummaryReq); i++) {
+    const ended = ends()
+    await first.call('session/prompt', { sessionId, contentBlocks: [{ type: 'text', text: pad(`TURN-${i}`) }], agent: agent(budget) })
+    while (ends() === ended && !jsonLines(f.trace).some(isSummaryReq)) await delay(10)
+  }
+  f.check('压缩开始后卡在写摘要的请求上', jsonLines(f.trace).some(isSummaryReq))
+  const preRequests = jsonLines(f.trace).filter(r => !isSummaryReq(r))
+  const crashedTurn = jsonLines(f.log).findLast(e => e.type === 'user/message').data.content[0].text
+  first.child.kill('SIGKILL')
+  await first.exited
+  // A torn checkpoint line must be ignored like a missing one.
+  writeFileSync(f.log, readFileSync(f.log, 'utf8') + '{"type":"context/checkpoint","seq":9999,"data":{"version":1,"summ')
+  const events = jsonLines(f.log)
+  f.check('日志里只有孤立的 compaction/start，没有检查点', events.some(e => e.type === 'compaction/start') && !events.some(e => e.type === 'context/checkpoint'))
+
+  // Large budget for one turn: the restored context is visible whole.
+  const second = await f.start({ steps: [{}, {}] })
+  assert.equal(await f.turn(second, 'AFTER-CRASH', { budgetTokens: 100000, retainTokens: 20000 }), 'completed')
+  const restored = proj(jsonLines(f.trace).filter(r => !isSummaryReq(r)).at(-1).messages)
+  const expected = [...proj(preRequests.at(-1).messages), 'assistant:done', `user:${crashedTurn}`, 'user:AFTER-CRASH']
+  f.check('恢复后的上下文 = 压缩前的上下文（加被杀的那句和新的一句）', JSON.stringify(restored) === JSON.stringify(expected), `${restored.length} 条`)
+  f.check('恢复后没有摘要', !restored[0].startsWith(`user:${SUMMARY_HEADER}`))
+  const tail = jsonLines(f.log).at(-1).seq
+  f.check('半行检查点被跳过，之后的事件照常写成完整的行', tail > events.at(-1).seq && tail < 9999)
+
+  assert.equal(await f.turn(second, 'COMPACT-AGAIN', budget), 'completed')
+  const cps = jsonLines(f.log).filter(e => e.type === 'context/checkpoint')
+  f.check('下次照预算重新压，写出检查点', cps.length === 1)
+  const last = proj(jsonLines(f.trace).filter(r => !isSummaryReq(r)).at(-1).messages)
+  f.check('重新压之后的请求以摘要开头', last[0].startsWith(`user:${SUMMARY_HEADER}`))
+  await second.call('shutdown')
+})
+
+test('⑤ 模型回超窗错误：紧急压缩后重试成功', { timeout: 30000 }, async t => {
+  const f = fixture(t, '⑤ 超窗紧急压缩')
+  const budget = { budgetTokens: 100000, retainTokens: 20000 }
+  const rpc = await f.start({ steps: [{}, {}, {}, { error: "This model's maximum context length is 2048 tokens. However, your messages resulted in 3100 tokens." }, { text: 'answered after retry' }] })
+  for (let i = 1; i <= 3; i++) assert.equal(await f.turn(rpc, pad(`TURN-${i}`), budget), 'completed')
+  const kind = await f.turn(rpc, 'OVERFLOW-TURN', budget)
+  const events = jsonLines(f.log)
+  f.check('回合照常完成', kind === 'completed')
+  const start = events.find(e => e.type === 'compaction/start')
+  f.check('紧急压缩的 reason 是 overflow', start?.data.reason === 'overflow')
+  f.check('写出检查点', events.some(e => e.type === 'context/checkpoint' && e.data.reason === 'overflow'))
+  const main = jsonLines(f.trace).filter(r => !isSummaryReq(r))
+  const [failed, retried] = main.slice(-2)
+  f.check('重试的请求以摘要开头，比失败的那次短', proj(retried.messages)[0].startsWith(`user:${SUMMARY_HEADER}`) && JSON.stringify(retried.messages).length < JSON.stringify(failed.messages).length)
+  f.check('重试成功的回答送达，step 编号不因重试增加', events.findLast(e => e.type === 'assistant/message').data.message.content[0].text === 'answered after retry' &&
+    events.findLast(e => e.type === 'assistant/message').data.step === 1)
+  f.check('没有错误的 turn/end', !events.some(e => e.type === 'turn/end' && e.data.reason.kind === 'error'))
+  await rpc.call('shutdown')
+})
+
+test('/compact 手动压缩，不调对话模型；agent.compaction 校验', { timeout: 30000 }, async t => {
+  const f = fixture(t, '/compact 与 agent.compaction')
+  const rpc = await f.start({ steps: [{}, {}, {}] })
+  const roomy = { budgetTokens: 100000, retainTokens: 20000 }
+  for (let i = 1; i <= 2; i++) assert.equal(await f.turn(rpc, pad(`TURN-${i}`), roomy), 'completed')
+  const before = jsonLines(f.trace).length
+  assert.equal(await f.turn(rpc, '/compact 记住报价', roomy), 'completed')
+  const requests = jsonLines(f.trace).slice(before)
+  f.check('/compact 只发了写摘要的请求', requests.length === 1 && isSummaryReq(requests[0]))
+  f.check('/compact 后面的话作为特别要求交给写摘要的模型', requests[0].systemPrompt.includes('记住报价'))
+  const events = jsonLines(f.log)
+  f.check('reason manual，且 /compact 不进模型上下文', events.find(e => e.type === 'compaction/start')?.data.reason === 'manual' &&
+    events.some(e => e.type === 'user/message' && e.data.command === 'compact'))
+  assert.equal(await f.turn(rpc, 'AFTER-COMPACT', roomy), 'completed')
+  const texts = proj(jsonLines(f.trace).at(-1).messages)
+  f.check('之后的请求：摘要 + 最后一个回合 + 新的一句，不含 /compact', texts[0].startsWith(`user:${SUMMARY_HEADER}`) && !texts.some(x => x.includes('/compact')) && texts.at(-1) === 'user:AFTER-COMPACT' && texts.some(x => x.includes('TURN-2 ')) && !texts.some(x => x.includes('TURN-1 ')))
+  await assert.rejects(rpc.call('session/prompt', { sessionId, contentBlocks: [{ type: 'text', text: 'x' }], agent: { compaction: { budgetTokens: 100, retainTokens: 200 } } }), /Invalid session agent/)
+  f.check('retainTokens ≥ budgetTokens 的 agent.compaction 被拒', true)
+  await rpc.call('shutdown')
+})

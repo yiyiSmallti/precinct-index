@@ -36,6 +36,29 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 
 恢复时，`user/message.data.id` 用于去重，用户与插件消息、助手消息及工具结果重建模型历史，最后一条 `session/agent` 决定角色配置。
 
+## 上下文压缩（ADR 0010 I2）
+
+压缩的判断、执行和持久化都在 Index（`lib/compaction.js` 决定保留什么，`lib/server.js` 写事件、调模型）。
+
+**策略来源。** `agent.compaction`（可选）由插件经 `session/prompt` 给出：`{budgetTokens?, retainTokens?, style?: "assistant"|"task", always?, model?: "default"|"tool"}`。`style:"assistant"` 是长期主会话：缺省 `always:true`（不受 Alcove「自动压缩」开关影响），预算缺省 `min(模型窗口, 128000) × 0.8`，保留缺省预算的 20%。没有这个字段的会话（工作区任务、子代理）照旧按 `ALCOVE_COMPACTION` 的 `auto/thresholdRatio/retainRatio` 算，`style` 为 `task`。写摘要缺省用会话模型，`model:"tool"` 改用 `ALCOVE_TOOL_MODEL`。`retainTokens` 必须小于 `budgetTokens`，否则整条 prompt 以 `Invalid session agent` 拒绝。
+
+**何时压。** 每一步发请求之前估算上下文：有上一步的真实 usage 时为 usage 加之后新增内容，否则（刚恢复、刚压完、模型没报 usage）把系统提示、工具说明、运行时上下文和全部历史按 UTF-8 字节 ÷ 3 向上取整。超过预算就压，回合中途也一样。模型回超窗错误（context length 一类）时，按一半预算、且最多保留当前内容的四分之一紧急压缩，再重试这一步一次，step 编号不变。`/compact [要求]` 作为一条 prompt 在回合队列里手动压缩（同一条 prompt 带的 `agent` 先生效），不调对话模型，后面的文字作为特别要求交给写摘要的模型；它记为 `user/message.data.command:"compact"`，不进模型上下文。
+
+**保留什么。** 最后 `retainTokens` 的内容原样保留，边界落在回合开头；一次工具调用连同它的全部结果是不可拆的一步。当前回合超过保留量、但连同摘要仍放得进预算时整回合保留；放不下时边界落进当前回合的步骤之间，这一回合主人的原话钉住（放在摘要之后，合计上限 2K token），最近一步（最后一条 assistant 消息连同它的结果）总在保留区。回合开头是回合结束后的第一条消息；回合里插进来的 `steer`/`inject` 不算回合开头。
+
+**怎么压。** 先瘦身（不调模型）：保留区之外超过 4000 字的工具结果只留头尾各 800 字和一行「已省略 N 字，见 history_read seq:<n>」，思考内容去掉；瘦身后在预算内就到此为止（只改内存，重启后需要时再瘦一次）；「还超不超」用触发这次压缩的同一个估算减去瘦身省下的量来判断。超窗时保留区也一起瘦身，并记进检查点的 `slimmed`，恢复时照样瘦。否则把保留区之前的部分连同上一份摘要写成新的滚动摘要：主会话固定「在办 / 已定 / 经过（按天）/ 去哪找原文」几节，回合中途多一节「本回合进展」；任务会话为「目标 / 改过的文件 / 做过的决定 / 试过不行的 / 剩下的事」。超过写摘要模型半个窗口时分段滚动写。摘要必须非空、不超过预算的 15%、主会话含三节标题，否则算失败。写摘要最多试 2 次（模型层不再重试）；仍失败而且已超预算或超窗时机械截断：摘要 = 上一份摘要 + 「MM-DD 到 MM-DD 的对话没能总结，可以用 history_search 找」，丢掉保留区之前的部分（上一份摘要按上限截短，不会越叠越长），这一回合最后的回答末尾加一句「刚才整理记忆没成功，更早的细节我得翻记录才想得起来。」手动压缩失败且未超预算时只报错，不动上下文。
+
+**日志。** 一次压缩依次写：
+
+| 事件 | `data` |
+| --- | --- |
+| `compaction/start` | `{compactionId, turn, throughSeq, keepFromSeq, reason}`，`reason` 为 `budget`、`overflow`、`manual` |
+| `context/checkpoint` | `{compactionId, throughSeq, keepFromSeq, summary, pinned:[seq], slimmed:[seq], model, usage, reason, style, degraded?, version:1}`，追加一行后 `fsync` |
+| `compaction/summary` | `{compactionId, turn, summary:[{type:"text",text}]}`，与检查点同一份摘要，供 Alcove 现有的压缩条目显示 |
+| `compaction/end` | `{compactionId, turn, error, outcome}`，`outcome` 为 `summarized`、`slimmed`、`truncated`、`failed`、`nothing`；降级时 `error` 带写摘要失败的原因 |
+
+**恢复。** `restoreFromLog` 以最后一个字段完整的 `context/checkpoint` 为准：上下文 = 摘要消息 + `pinned` 里 `seq < keepFromSeq` 的消息（原顺序）+ `seq ≥ keepFromSeq` 的全部消息事件。没有检查点时重放全部历史。只有 `compaction/start` 没有检查点（写检查点前被杀）、检查点那一行写了一半，都等同于没压，下次照预算重新压；读回时若最后一行没有换行，先补一个，免得下一条事件接在半行后面一起坏掉。旧版写下的 `compaction/summary` 没有边界，恢复时不看。
+
 ## 插件 MCP
 
 设置 `ALCOVE_MCP_CONFIG=/absolute/path/mcp.json` 接入插件 MCP stdio 服务器（ADR 0009 第 3 期）。文件格式为 `{"mcpServers":{"<key>":{"command":"/absolute/path/node","args":["/plugin/server.mjs"],"cwd":"/workspace","env":{...}}}}`。启动时读取一次并从 `process.env` 删除该变量，配置变更需要重启 Index。服务器在首个主会话使用时启动，在 Index 进程内共享；单个服务器启动或初始化失败只记录 stderr，其它工具照常使用。服务器继承 Index 环境中除 `*_API_KEY`、`ALCOVE_CUSTOM_*` 外的变量，再合并配置中的 `env`，包括宿主通道和工作区信息。

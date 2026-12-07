@@ -112,3 +112,10 @@ PASS  session cancel ends a stalled proxy TLS handshake
 PASS  an unusable proxy does not stop Index when web tools are off
 PASS  session cancel aborts provider HTTP and settles wait
 PASS  unsupported search provider is rejected through initialize
+PASS  ① 压缩后杀掉再恢复：请求以摘要开头、不含被压掉的原文
+PASS  ② 回合中途压缩：工具调用与结果不拆开，回合照常结束；瘦身不调模型
+PASS  ② 瘦身：保留区外的长工具结果只留头尾，够了就不写摘要
+PASS  ③ 写摘要失败：降级为机械截断，照常回答并带一句说明
+PASS  ④ 写检查点前强杀：恢复后上下文与压缩前一致，下次重新压
+PASS  ⑤ 模型回超窗错误：紧急压缩后重试成功
+PASS  /compact 手动压缩，不调对话模型；agent.compaction 校验
