@@ -212,7 +212,7 @@ async function compactedDay (f) {
   f.seed()
   const both = summaryOf([
     { day: yesterday, text: '昨天聊了 OLD-DAY', settled: '- 周报格式 OLD-DAY' },
-    { day: today, text: '今天聊了报价 QUOTE-77', settled: `- QUOTE-77 报价 38 万（${md(today)}）` }
+    { day: today, text: '今天聊了报价 QUOTE-77', settled: '- QUOTE-77 报价 38 万（已定里不写日期）' }
   ])
   const small = agent({ compaction: { style: 'assistant', budgetTokens: 1500, retainTokens: 500 } })
   const rpc = await f.start({ steps: Array(8).fill({}), summaries: Array(6).fill({ text: both }) })
