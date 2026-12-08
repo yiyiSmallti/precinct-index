@@ -40,10 +40,10 @@ function fixture (t, name) {
     assert.ok(ok, `${label}${detail ? `: ${detail}` : ''}`)
   }
   let runs = 0
-  const start = async (script) => {
+  const start = async (script, window = '262144') => {
     const scriptFile = file(`script-${++runs}.json`)
     writeFileSync(scriptFile, JSON.stringify(script))
-    const rpc = indexProcess(t, home, { MODEL_SCRIPT: scriptFile, MODEL_TRACE: trace, FIXTURE_CONTEXT_WINDOW: '262144' })
+    const rpc = indexProcess(t, home, { MODEL_SCRIPT: scriptFile, MODEL_TRACE: trace, FIXTURE_CONTEXT_WINDOW: window })
     await rpc.call('initialize', { provider: 'parent', model: 'main' })
     return rpc
   }
@@ -262,5 +262,52 @@ test('/compact 手动压缩，不调对话模型；agent.compaction 校验', { t
   f.check('之后的请求：摘要 + 最后一个回合 + 新的一句，不含 /compact', texts[0].startsWith(`user:${SUMMARY_HEADER}`) && !texts.some(x => x.includes('/compact')) && texts.at(-1) === 'user:AFTER-COMPACT' && texts.some(x => x.includes('TURN-2 ')) && !texts.some(x => x.includes('TURN-1 ')))
   await assert.rejects(rpc.call('session/prompt', { sessionId, contentBlocks: [{ type: 'text', text: 'x' }], agent: { compaction: { budgetTokens: 100, retainTokens: 200 } } }), /Invalid session agent/)
   f.check('retainTokens ≥ budgetTokens 的 agent.compaction 被拒', true)
+  await rpc.call('shutdown')
+})
+
+test('复审：较早瘦身的结果跨 /compact 和重启仍是瘦身的；inject 模式的 /compact 也进队列', { timeout: 30000 }, async t => {
+  const f = fixture(t, '复审 · 瘦身跨检查点保留、/compact 不受模式影响')
+  writeFileSync(f.file('huge.txt'), Array.from({ length: 5 }, (_, i) => `HUGE-${i} ` + 'z'.repeat(1900)).join('\n'))
+  const call = id => ({ calls: [{ name: 'read', id, args: { file_path: 'huge.txt' } }] })
+  const budget = { budgetTokens: 5000, retainTokens: 1000 }
+  let rpc = await f.start({ steps: [{}, call('call-a'), call('call-b'), { text: 'read twice' }] })
+  assert.equal(await f.turn(rpc, pad('TURN-1'), budget), 'completed')
+  assert.equal(await f.turn(rpc, 'READ twice', budget), 'completed')
+  const slimmedBefore = jsonLines(f.trace).at(-1).messages.find(m => m.toolCallId === 'call-a').content[0].text
+  f.check('第一次压缩把 call-a 的结果瘦身', slimmedBefore.length < 2000, `${slimmedBefore.length} 字`)
+  const before = jsonLines(f.trace).length
+  await rpc.call('session/prompt', { sessionId, mode: 'inject', contentBlocks: [{ type: 'text', text: '/compact' }], agent: agent(budget) })
+  await rpc.call('session/wait', { sessionId })
+  const events = jsonLines(f.log)
+  const requests = jsonLines(f.trace).slice(before)
+  f.check('inject 模式的 /compact 走手动压缩，没发给对话模型', requests.every(isSummaryReq) &&
+    events.some(e => e.type === 'compaction/start' && e.data.reason === 'manual') &&
+    events.some(e => e.type === 'user/message' && e.data.command === 'compact'))
+  const checkpoint = events.findLast(e => e.type === 'context/checkpoint')
+  const resultSeq = events.find(e => e.type === 'tool/result' && JSON.stringify(e.data).includes('call-a'))?.seq
+  f.check('新检查点的 slimmed 仍记着上次瘦身的结果', checkpoint?.data.reason === 'manual' && checkpoint.data.slimmed.includes(resultSeq), `slimmed ${JSON.stringify(checkpoint?.data.slimmed)}，call-a 结果 seq ${resultSeq}`)
+  await rpc.call('shutdown')
+  rpc = await f.start({ steps: [{ text: 'after restart' }] })
+  assert.equal(await f.turn(rpc, 'AFTER-RESTART', budget), 'completed')
+  const last = jsonLines(f.trace).at(-1).messages
+  const restored = last.find(m => m.toolCallId === 'call-a')?.content[0].text
+  f.check('重启后 call-a 的结果仍是瘦身后的，没有变回原文', restored && restored.length < 2000, `${restored?.length} 字`)
+  f.check('请求里没有 /compact', !proj(last).some(x => x.includes('/compact')))
+  await rpc.call('shutdown')
+})
+
+test('复审：分段写摘要时某段为空就重试，不悄悄丢掉前面的段', { timeout: 30000 }, async t => {
+  const f = fixture(t, '复审 · 分段摘要逐段校验')
+  const rpc = await f.start({ steps: Array.from({ length: 6 }, () => ({})), summaries: [{ text: '' }] }, '2000')
+  const roomy = { budgetTokens: 100000, retainTokens: 500 }
+  for (let i = 1; i <= 6; i++) assert.equal(await f.turn(rpc, pad(`TURN-${i}`), roomy), 'completed')
+  const before = jsonLines(f.trace).length
+  assert.equal(await f.turn(rpc, '/compact', roomy), 'completed')
+  const requests = jsonLines(f.trace).slice(before)
+  const body = r => r.messages.map(textOf).join('')
+  f.check('摘要分了多段', requests.length > 2, `${requests.length} 次写摘要请求`)
+  f.check('第一段回空后没接着写第二段，而是从第一段重来', body(requests[0]).includes('TURN-1 ') && body(requests[1]).includes('TURN-1 '))
+  const end = jsonLines(f.log).findLast(e => e.type === 'compaction/end')
+  f.check('重试后摘要写成', end?.data.outcome === 'summarized')
   await rpc.call('shutdown')
 })

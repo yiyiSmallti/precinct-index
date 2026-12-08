@@ -1,6 +1,6 @@
 # ADR 0010 I2 · 主会话压缩端到端验收
 
-`node --test e2e/compaction.test.mjs` · darwin/arm64 · node v24.22.1 · 2026-12-07
+`node --test e2e/compaction.test.mjs` · darwin/arm64 · node v24.22.1 · 2026-12-08
 
 假模型（`e2e/model-fixture.mjs`，写摘要的请求单独排队）、小预算（`agent.compaction`）；运行时、RPC、工具和会话日志都是真的。
 
@@ -68,3 +68,17 @@
 - PASS reason manual，且 /compact 不进模型上下文
 - PASS 之后的请求：摘要 + 最后一个回合 + 新的一句，不含 /compact
 - PASS retainTokens ≥ budgetTokens 的 agent.compaction 被拒
+
+## 复审 · 瘦身跨检查点保留、/compact 不受模式影响
+
+- PASS 第一次压缩把 call-a 的结果瘦身（1636 字）
+- PASS inject 模式的 /compact 走手动压缩，没发给对话模型
+- PASS 新检查点的 slimmed 仍记着上次瘦身的结果（slimmed [10]，call-a 结果 seq 10）
+- PASS 重启后 call-a 的结果仍是瘦身后的，没有变回原文（1636 字）
+- PASS 请求里没有 /compact
+
+## 复审 · 分段摘要逐段校验
+
+- PASS 摘要分了多段（4 次写摘要请求）
+- PASS 第一段回空后没接着写第二段，而是从第一段重来
+- PASS 重试后摘要写成
