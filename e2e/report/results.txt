@@ -1,4 +1,4 @@
-npm test · Darwin/arm64 · node v24.22.1 · 2026-12-07
+npm test · Darwin/arm64 · node v24.22.1 · 2026-12-08
 PASS  all six managed CLIs are offered under the config names precinct-cli sets
 PASS  servers start lazily (initialize alone does not spawn)
 PASS  original names and complete JSON schemas reach model, including paginated tools
@@ -34,6 +34,9 @@ PASS  server exit during tools/call becomes tool error without breaking the mode
 PASS  concurrent refresh failure skips server for every waiting session
 PASS  invalid config is logged and leaves built-in session usable
 PASS  fake model had no handler errors
+PASS  the PNG read with read reaches the model as image data
+PASS  the tool result names the image and its size
+PASS  an image over 5 MiB is refused, not sent
 PASS  session/wait stays pending while subagent runs
 PASS  subagent final answer reaches the parent synchronously
 PASS  ALCOVE_DEFAULT_MODEL selects child route and isolated context
