@@ -311,3 +311,54 @@ test('复审：分段写摘要时某段为空就重试，不悄悄丢掉前面�
   f.check('重试后摘要写成', end?.data.outcome === 'summarized')
   await rpc.call('shutdown')
 })
+
+test('复审：降级检查点写完、回答没送出就被杀，重启后的回答仍带说明', { timeout: 30000 }, async t => {
+  const f = fixture(t, '复审 · 未送出的降级说明跨重启保留')
+  const budget = { budgetTokens: 1500, retainTokens: 500 }
+  const gate = i => f.file(`go-${i}`)
+  const first = await f.start({ steps: Array.from({ length: 6 }, (_, i) => ({ gate: gate(i) })), summaries: [{ error: 'summary model 500' }, { error: 'summary model 500' }] })
+  const asked = () => jsonLines(f.trace).filter(r => !isSummaryReq(r)).length
+  const ends = () => jsonLines(f.log).filter(e => e.type === 'turn/end').length
+  let killed = false
+  for (let i = 0; i < 6 && !killed; i++) {
+    const ended = ends()
+    await first.call('session/prompt', { sessionId, contentBlocks: [{ type: 'text', text: pad(`TURN-${i + 1}`) }], agent: agent(budget) })
+    while (asked() <= i) await delay(10)
+    if (jsonLines(f.log).some(e => e.type === 'context/checkpoint' && e.data.degraded)) {
+      first.child.kill('SIGKILL')
+      await first.exited
+      killed = true
+    } else {
+      writeFileSync(gate(i), '')
+      while (ends() === ended) await delay(10)
+    }
+  }
+  const cp = jsonLines(f.log).find(e => e.type === 'context/checkpoint')
+  f.check('写了降级检查点后、回答送出前被杀', killed && cp?.data.degraded && !jsonLines(f.log).some(e => e.type === 'assistant/message' && e.seq > cp.seq))
+  const second = await f.start({ steps: [{}, {}] })
+  assert.equal(await f.turn(second, 'AFTER-RESTART', { budgetTokens: 100000, retainTokens: 20000 }), 'completed')
+  const answers = () => jsonLines(f.log).filter(e => e.type === 'assistant/message').map(e => e.data.message.content.map(b => b.text).join('\n'))
+  f.check('重启后的回答末尾带说明', answers().at(-1).endsWith(NOTE), answers().at(-1))
+  assert.equal(await f.turn(second, 'NEXT', { budgetTokens: 100000, retainTokens: 20000 }), 'completed')
+  f.check('说明只给一次', !answers().at(-1).includes(NOTE))
+  await second.call('shutdown')
+})
+
+test('复审：上一版摘要比写摘要的模型窗口还大时，分段并入而不是整段塞进请求', { timeout: 30000 }, async t => {
+  const f = fixture(t, '复审 · 过大的上一版摘要分段并入')
+  const big = ['## 在办', ...Array.from({ length: 40 }, (_, i) => `- 事项 ${i} ` + 'y'.repeat(150)), '## 已定', '- 定了', '## 经过', '- 经过'].join('\n')
+  const rpc = await f.start({ steps: Array.from({ length: 6 }, () => ({})), summaries: [{ text: big }] }, '2000')
+  const roomy = { budgetTokens: 100000, retainTokens: 500 }
+  for (let i = 1; i <= 2; i++) assert.equal(await f.turn(rpc, pad(`TURN-${i}`), roomy), 'completed')
+  assert.equal(await f.turn(rpc, '/compact', roomy), 'completed')
+  for (let i = 3; i <= 4; i++) assert.equal(await f.turn(rpc, pad(`TURN-${i}`), roomy), 'completed')
+  const before = jsonLines(f.trace).length
+  assert.equal(await f.turn(rpc, '/compact', roomy), 'completed')
+  const requests = jsonLines(f.trace).slice(before)
+  const size = r => Math.ceil(Buffer.byteLength(r.systemPrompt + r.messages.map(textOf).join('')) / 3)
+  f.check('上一版摘要约超过写摘要模型窗口的一半', Math.ceil(Buffer.byteLength(big) / 3) > 1000, `${Math.ceil(Buffer.byteLength(big) / 3)} token`)
+  f.check('每个写摘要的请求都在 2000 token 窗口内', requests.every(r => size(r) < 2000), requests.map(size).join('、'))
+  f.check('上一版摘要的内容分段进了请求', requests.some(r => r.messages.map(textOf).join('').includes('[之前的摘要 1/')) && requests.some(r => r.messages.map(textOf).join('').includes('事项 39')))
+  f.check('压缩写成', jsonLines(f.log).findLast(e => e.type === 'compaction/end')?.data.outcome === 'summarized')
+  await rpc.call('shutdown')
+})
