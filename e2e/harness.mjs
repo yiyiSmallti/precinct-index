@@ -48,5 +48,5 @@ export function indexProcess (t, home, env = {}) {
       return message.result
     }
   }
-  return { call, events }
+  return { call, events, child, exited }
 }

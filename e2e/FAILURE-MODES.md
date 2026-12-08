@@ -18,5 +18,6 @@
 16. **搜索凭据泄漏**：读取后未删除 `ALCOVE_WEB_SEARCH_KEY`，导致 shell 子进程继承；HTTP 错误回显 key 到模型、事件或 stderr；抓取网页时误发搜索 key。使用本地假 provider 与假 key 验证，沿用 `ALCOVE_WEB_SEARCH.baseURL`，不调用真实服务。
 17. **`web_fetch` 越出公网或转换失真**：主机名解析到回环、私网、链路本地（云元数据）或映射 IPv6 仍被请求；校验后连接时二次解析换成私网地址；重定向跳进私网或无限跳转；HTML 未转 Markdown，或把 script、hidden、`display:none` 的文字带给模型；深层嵌套 HTML 卡住事件循环。e2e 只为假页面放行回环（`INDEX_E2E_FETCH_LOOPBACK=1`，启动即从环境删除，Alcove 不设）。
 18. **代理路径错位**：设了 `HTTP(S)_PROXY` 仍在本机解析主机名（fake-IP 下全部被拒），或绕过代理直连；私网 IP 字面量经代理放行；`NO_PROXY` 不生效；隧道 TLS 握手失败变成未捕获的 socket 错误；`createConnection` 被 `agent: false` 忽略而直接拨号源站。
+19. **压缩活不过重启或拆坏上下文**（ADR 0010 I2，[`compaction.test.mjs`](./compaction.test.mjs)，报告 [`report/compaction.md`](./report/compaction.md)）：恢复不认检查点、把被压掉的原文带回来；回合中途压缩把工具调用和结果拆开、丢掉这一回合主人的原话；写摘要失败时卡死对话或悄悄丢内容；写检查点前被杀留下压了一半的上下文，或半行检查点吞掉下一条事件；模型回超窗错误时直接结束回合；`/compact` 被当成普通消息发给模型。
 
 12–18 的端到端验证：`node e2e/subagents.test.mjs`、`node e2e/web.test.mjs`；假模型、假搜索及宿主回连服务驱动真实 Index 子进程，保留可复查的 JSON 通知和断言报告。
