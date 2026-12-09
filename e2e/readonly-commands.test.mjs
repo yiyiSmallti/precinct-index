@@ -49,6 +49,13 @@ try {
     }
     const asked = readers.filter((c) => !isReadOnlyCommand(c, platform))
     s.check(`${platform}: plain readers do not ask (${readers.length} commands)${asked.length ? ` — would ask: ${JSON.stringify(asked)}` : ''}`, asked.length === 0)
+    // A ripgrep config file may turn on --pre or --hostname-bin: with one
+    // set, rg asks unless it runs with --no-config.
+    const configured = { RIPGREP_CONFIG_PATH: '/tmp/rgrc' }
+    const rgAsks = ['rg foo', 'rg -n foo lib', "rg '--no-config' --pre x foo", 'rg --no-confi foo']
+    const rgReads = ['rg --no-config foo', 'rg -n --no-config foo lib']
+    const wrong = [...rgAsks.filter((c) => isReadOnlyCommand(c, platform, configured)), ...rgReads.filter((c) => !isReadOnlyCommand(c, platform, configured))]
+    s.check(`${platform}: with RIPGREP_CONFIG_PATH set, rg asks unless --no-config (${rgAsks.length + rgReads.length} commands)${wrong.length ? ` — wrong: ${JSON.stringify(wrong)}` : ''}`, wrong.length === 0 && isReadOnlyCommand('rg foo', platform, {}))
   }
 } catch (err) {
   failure = err

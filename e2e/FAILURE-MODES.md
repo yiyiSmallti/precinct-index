@@ -35,7 +35,7 @@
       - 重定向写文件：`>`、`>>`、`2>`、`&>`、`>|`；PowerShell 的 `>`、`*>`。
       - 藏在别处的命令：`$(…)`、反引号、`<(…)`／`>(…)`；PowerShell 的 `$(…)`、`{ … }` 脚本块、`&` 调用符。
       - 读命令后面接写命令：`;`、`&&`、`||`、`|`、后台 `&`、换行；任何一段不在白名单就整条照问。
-      - 白名单命令带写参数或会跑别的程序：`find -exec/-execdir/-ok/-okdir/-delete/-fprint/-fprint0/-fprintf/-fls`、`sort -o/--output/--compress-program`、`rg --pre`/`--hostname-bin`、`tree -o`。
+      - 白名单命令带写参数或会跑别的程序：`find -exec/-execdir/-ok/-okdir/-delete/-fprint/-fprint0/-fprintf/-fls`、`sort -o/--output/--compress-program`、`rg --pre`/`--hostname-bin`、`tree -o`；`RIPGREP_CONFIG_PATH` 指向的配置文件里也可能有 `--pre`，设了它而命令没带 `--no-config` 的 rg 照问。
       - 绕开白名单的写法：带路径的程序（`./ls`、`/bin/rm`）、前置变量赋值（`X=1 cmd`）、大小写变体（只有 PowerShell 不分大小写）。
       - 换了写法的写参数：引号、反斜杠拼出来的（`-del''ete`、`-de\lete`、`"-delete"`、`$'-delete'`），展开出来的（`$VAR`、`-{delete,}`、`-[d]elete` 通配到同名文件），长选项缩写（`sort --outp`、`--compress-prog`），读写方式打开（`<>`）；PowerShell 里引起来的 `'--pre'`、`"--pre=x"`，变量 `$x`。拿不准的写法一律照问。
       - 会按仓库配置跑外部程序的命令（`git` 的 fsmonitor、textconv、外部 diff）不算只读。
