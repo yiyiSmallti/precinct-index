@@ -40,7 +40,7 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 
 压缩的判断、执行和持久化都在 Index（`lib/compaction.js` 决定保留什么，`lib/server.js` 写事件、调模型）。
 
-**策略来源。** `agent.compaction`（可选）由插件经 `session/prompt` 给出：`{budgetTokens?, retainTokens?, style?: "assistant"|"task", always?, model?: "default"|"tool"}`。`style:"assistant"` 是长期主会话：缺省 `always:true`（不受 Alcove「自动压缩」开关影响），预算缺省 `min(模型窗口, 128000) × 0.8`，保留缺省预算的 20%。没有这个字段的会话（工作区任务、子代理）照旧按 `ALCOVE_COMPACTION` 的 `auto/thresholdRatio/retainRatio` 算，`style` 为 `task`。写摘要缺省用会话模型，`model:"tool"` 改用 `ALCOVE_TOOL_MODEL`。`retainTokens` 必须小于 `budgetTokens`，否则整条 prompt 以 `Invalid session agent` 拒绝。
+**策略来源。** `agent.compaction`（可选）由插件经 `session/prompt` 给出：`{budgetTokens?, retainTokens?, style?: "assistant"|"task", always?, model?: "default"|"tool"}`。`style:"assistant"` 是长期主会话：缺省 `always:true`（不受 Alcove「自动压缩」开关影响），预算缺省 `min(模型窗口, 128000) × 0.8`，保留缺省预算的 20%。没有这个字段的会话（工作区任务、子代理）照旧按 `ALCOVE_COMPACTION` 的 `auto/thresholdRatio/retainRatio` 算，`style` 为 `task`：预算 = 模型窗口 × `thresholdRatio`，保留 = 预算 × `retainRatio / thresholdRatio`（夹在预算的 5%–50%，缺省 20%）。Alcove 给凭据设了上下文上限时，两个比例都按「上限 / 窗口」折算，所以保留量跟着上限缩小，不按窗口算。写摘要缺省用会话模型，`model:"tool"` 改用 `ALCOVE_TOOL_MODEL`。`retainTokens` 必须小于 `budgetTokens`，否则整条 prompt 以 `Invalid session agent` 拒绝。
 
 **何时压。** 每一步发请求之前估算上下文：有上一步的真实 usage 时为 usage 加之后新增内容，否则（刚恢复、刚压完、模型没报 usage）把系统提示、工具说明、运行时上下文和全部历史按 UTF-8 字节 ÷ 3 向上取整。超过预算就压，回合中途也一样。模型回超窗错误（context length 一类）时，按一半预算、且最多保留当前内容的四分之一紧急压缩，再重试这一步一次，step 编号不变。`/compact [要求]` 作为一条 prompt 在回合队列里手动压缩（同一条 prompt 带的 `agent` 先生效），不调对话模型，后面的文字作为特别要求交给写摘要的模型；它记为 `user/message.data.command:"compact"`，不进模型上下文。
 
