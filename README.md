@@ -20,8 +20,24 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 | `mode` | 默认 `queue`，依次开新回合。`steer` 在运行中并入同一回合的下一模型步，空闲时开新回合。`inject` 在空闲时只追加历史和日志，下一回合可见，运行中与 `steer` 相同。 |
 | `source` | 原样写入 `user/message.data.source`，默认 `{"kind":"user"}`。插件使用 `{"kind":"plugin","plugin":"<插件名>"}`。 |
 | `agent` | 本条消息并入历史时，先将角色配置整对象写入 `session/agent.data`。后续省略 `agent` 会沿用最近配置，包括重启后。 |
+| `permissionMode` | 会话的权限模式，见下节。省略时沿用会话当前模式。 |
 
 `agent.systemPrompt` 整段替换默认系统提示。每一步模型可见和可执行的工具都受 `agent.tools` 限制，数组中的名字是内置工具和 MCP 工具对模型公开的最终名称。省略时使用该会话原有工具集，空数组禁用全部工具。`agent.model` 可选 `"default"`（默认）或 `"tool"`。后者使用环境变量 `ALCOVE_TOOL_MODEL` 指定的 JSON 路由，例如 `{"provider":"custom","model":"small","reasoningEffort":"low"}`。`reasoningEffort` 可省略；未配置工具模型时沿用会话默认路由。
+
+## 权限模式
+
+每个会话有一个权限模式，决定 Index 自己改文件、跑命令时问不问人。由松到严：
+
+| 模式 | 行为 |
+| --- | --- |
+| `full` 完全放行 | 都不问，命令不进沙盒。 |
+| `workspace` 工作区内放行（默认） | 工作区和临时目录内直接写，命令在 macOS 写沙盒里跑；越界、提权和 `.git/hooks`、`.git/config` 才问。 |
+| `accept-edits` 自动接受编辑 | 改文件同 `workspace`，每条命令先问；浏览器点击、输入和会改东西的插件工具也先问。 |
+| `ask` 确认每一步 | 改文件、跑命令、上网（`web_search`、`web_fetch`、`browser_open` 等）、浏览器操作、会改东西的插件工具都先问。 |
+| `plan` 计划模式 | 只读调研：`write`、`edit` 拒绝；命令在 macOS 只读沙盒里跑（工作区即使在临时目录下也写不了，别的平台逐条问）；不暴露没有 `readOnlyHint` 的插件工具；每一步的运行时上下文加一段计划模式说明。另有 `exit_plan_mode({plan})`：经宿主 `questions.ask` 把 Markdown 计划交给人，选「开始做，自动接受编辑」或「开始做，每步都问」就切到对应模式、同一回合接着做，并写持久事件 `session/permission-mode`（`{mode, reason:"plan-approved"}`）让宿主跟着改；选「接着规划」或写了意见则留在计划模式，模型拿到意见。 |
+| `read-only` 只读 | 同计划模式，但没有 `exit_plan_mode`。 |
+
+设置方式：`session/prompt` 的 `permissionMode` 在本条消息入队前生效；`session/permission-mode/set {sessionId, mode}` 随时切换，从下一个工具调用起生效（运行中的回合也是），返回 `{mode}`。未知模式以 `Unknown permission mode` 拒绝。环境变量 `ALCOVE_PERMISSION_MAX`（组织上限）把所有会话夹在它以内；`ALCOVE_READ_ONLY=1` 仍然优先。子代理随父会话的当前模式，但没有 `exit_plan_mode`。重启后从日志里的 `session/permission-mode` 恢复，宿主下一条 prompt 带的模式为准。
 
 ## daily 引擎的会话日志文件契约
 
