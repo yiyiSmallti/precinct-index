@@ -52,12 +52,20 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 
 | 事件 | `data` |
 | --- | --- |
-| `compaction/start` | `{compactionId, turn, throughSeq, keepFromSeq, reason}`，`reason` 为 `budget`、`overflow`、`manual` |
+| `compaction/start` | `{compactionId, turn, throughSeq, keepFromSeq, reason}`，`reason` 为 `budget`、`overflow`、`manual`、`forget`、`first-run`；首次整理另带 `backfill` |
 | `context/checkpoint` | `{compactionId, throughSeq, keepFromSeq, summary, pinned:[seq], slimmed:[seq], model, usage, reason, style, degraded?, version:1}`，追加一行后 `fsync` |
 | `compaction/summary` | `{compactionId, turn, summary:[{type:"text",text}]}`，与检查点同一份摘要，供 Alcove 现有的压缩条目显示 |
-| `compaction/end` | `{compactionId, turn, error, outcome}`，`outcome` 为 `summarized`、`slimmed`、`truncated`、`failed`、`nothing`；降级时 `error` 带写摘要失败的原因 |
+| `compaction/end` | `{compactionId, turn, error, outcome}`，`outcome` 为 `summarized`、`slimmed`、`truncated`、`failed`、`nothing`（忘掉一天时还有 `stripped`）；降级时 `error` 带写摘要失败的原因 |
 
 **恢复。** `restoreFromLog` 以最后一个字段完整的 `context/checkpoint` 为准：上下文 = 摘要消息 + `pinned` 里 `seq < keepFromSeq` 的消息（原顺序）+ `seq ≥ keepFromSeq` 的全部消息事件。没有检查点时重放全部历史。只有 `compaction/start` 没有检查点（写检查点前被杀）、检查点那一行写了一半，都等同于没压，下次照预算重新压；读回时若最后一行没有换行，先补一个，免得下一条事件接在半行后面一起坏掉。旧版写下的 `compaction/summary` 没有边界，恢复时不看。
+
+**首次整理（ADR 0010 I5，`lib/backfill.js`）。** 恢复后的第一个 `session/prompt` 里，主会话（`style: assistant`、自动压缩没有关掉，看已恢复的 `session/agent`，旧日志没有时看这次 prompt 的 `agent`）的上下文超过预算，并且保留区之前的部分没有检查点、或跨两天以上时，按本机日历把这部分分成天，在后台从最早一天起逐天写进滚动摘要：
+
+- 每天一次 `compaction/start`（`reason: "first-run"`，`backfill: {day, index, total}`）、一个检查点（`backfill: {day, done, total}`，`pinned` 是检查点原先钉住的消息（整理期间一直原样留在上下文里、不进摘要），`slimmed` 为空，`keepFromSeq` 是下一天的第一条，最后一天是保留区的第一条）和 `compaction/end`（带同样的 `backfill`）。写摘要的请求说明这一段是哪一天，摘要必须有那一天的「### MM-DD」节（Dovetail 的日记从这里取）；三次都没有就给那一天写一行「这天的对话没能总结，可以用 history_search 找」，检查点带 `degraded`（不触发回答末尾的说明）。
+- 整理期间模型看到的是摘要（已整理的天）加一节「## 还在整理」（已整理几天、哪几天还没进摘要、用 history_search 找）加保留区和之后的新消息，即机械截断；回合照常回答。回合超出预算时只在内存里丢掉最早的部分，不写检查点；超窗时保留的部分也缩短长工具结果后重试；截掉的消息在整理完时按顺序放回，由之后的压缩写进摘要。期间的 `/compact` 不做事。
+- `/forget` 在整理期间照常写遗忘标记；正在写摘要的那一天如果含被忘掉的消息，丢掉结果重写；遗忘按单元算，跨午夜的调用和结果一起不发；调用和结果跨了午夜时，忘掉其中一天就连另一天的那部分一起忘（遗忘标记带 `reach: {fromSeq, toSeq, days}`，恢复和整理都按它过滤；另一天已进摘要时由 `reason: forget` 的检查点改写，改写失败时机械去掉这些天的节）；已进摘要的照常由 `reason: forget` 的检查点去掉。写检查点的两者排队进行。
+- 写摘要的模型出错（重试 3 次，间隔 2 秒、10 秒）时整理暂停，下一个 `session/prompt` 接着做。进程退出后，恢复从最后一个检查点开始，没整理完的天下一个 prompt 接着整理（即使只剩一天、或已不超预算），`done`/`total` 接着上次数；剩下的已都在保留区里时写一个 `done = total` 的检查点（`compaction/end` 的 outcome 为 `nothing`）收尾。
+- 忘掉的天仍算一天（不调模型、摘要不变）。整理完后回到普通的预算压缩。
 
 ## 插件 MCP
 
