@@ -144,7 +144,7 @@ export async function runtime (s, model, env = {}, home = path.join(s.temp, `hom
   return rt
 }
 
-export async function host (s, onApproval = () => null, acknowledgeHello = true) {
+export async function host (s, onApproval = () => null, acknowledgeHello = true, onQuestion = () => null) {
   const socketPath = path.join(s.temp, 'host.sock')
   const frames = []
   const pending = new Map()
@@ -166,6 +166,10 @@ export async function host (s, onApproval = () => null, acknowledgeHello = true)
         if (msg.method === 'approval.ask') {
           const outcome = onApproval(msg)
           if (outcome) send({ id: msg.id, result: { outcome } })
+        }
+        if (msg.method === 'questions.ask') {
+          const answers = onQuestion(msg)
+          if (answers) send({ id: msg.id, result: { answers } })
         }
       }
     })
