@@ -32,14 +32,36 @@ export function indexProcess (t, home, env = {}) {
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   const events = []
   let id = 0
+  // Calls may overlap (two written before either answers): each takes its own
+  // response; one read on behalf of another call waits in `answered`.
+  const answered = new Map()
+  let reading = Promise.resolve()
   async function call (method, params) {
-    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params, id: ++id }) + '\n')
+    const my = ++id
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method, params, id: my }) + '\n')
+    return answer(method, my)
+  }
+  // batch writes several requests in one write (they reach Index together).
+  function batch (requests) {
+    const ids = requests.map(() => ++id)
+    child.stdin.write(requests.map(([method, params], i) => JSON.stringify({ jsonrpc: '2.0', method, params, id: ids[i] }) + '\n').join(''))
+    return Promise.all(requests.map(([method], i) => answer(method, ids[i])))
+  }
+  async function answer (method, my) {
     for (;;) {
-      const { value, done } = await lines.next()
-      if (done) throw new Error(`Index closed before responding to ${method}`)
-      const message = JSON.parse(value)
-      if (message.method === 'session.event') events.push(message.params.event)
-      if (message.id !== id) continue
+      let message = answered.get(my)
+      if (!message) {
+        const turn = reading.then(() => answered.has(my) ? null : lines.next())
+        reading = turn.catch(() => {})
+        const next = await turn
+        if (!next) continue
+        if (next.done) throw new Error(`Index closed before responding to ${method}`)
+        message = JSON.parse(next.value)
+        if (message.method === 'session.event') events.push(message.params.event)
+        if (message.id === undefined) continue
+        if (message.id !== my) { answered.set(message.id, message); continue }
+      }
+      answered.delete(my)
       if (message.error) throw Object.assign(new Error(message.error.message), message.error)
       if (method === 'shutdown') {
         const [code] = await exited
@@ -48,5 +70,5 @@ export function indexProcess (t, home, env = {}) {
       return message.result
     }
   }
-  return { call, events, child, exited }
+  return { call, batch, events, child, exited }
 }
