@@ -1,8 +1,8 @@
 # ADR 0010 I2 · 主会话压缩端到端验收
 
-`node --test e2e/compaction.test.mjs` · darwin/arm64 · node v24.22.1 · 2026-12-08
+`node --test e2e/compaction.test.mjs` · darwin/arm64 · node v24.22.1 · 2026-12-09
 
-假模型（`e2e/model-fixture.mjs`，写摘要的请求单独排队）、小预算（`agent.compaction`）；运行时、RPC、工具和会话日志都是真的。
+假模型（`e2e/model-fixture.mjs`，写摘要的请求单独排队）、小预算（`agent.compaction`，⑥ 用 Alcove 按上限折算的 `ALCOVE_COMPACTION`）；运行时、RPC、工具和会话日志都是真的。
 
 ## ① 压缩后杀掉运行时再恢复
 
@@ -60,6 +60,21 @@
 - PASS 重试的请求以摘要开头，比失败的那次短
 - PASS 重试成功的回答送达，step 编号不因重试增加
 - PASS 没有错误的 turn/end
+
+## ⑥ 小上限 · 自动压缩（1M 窗口的模型设 64K 上限，工作区任务）
+
+- PASS 上下文超过预算时自动压缩，写出 reason budget 的检查点（ALCOVE_COMPACTION={"auto":true,"thresholdRatio":0.0512,"retainRatio":0.01024}，第 13、24 回合压缩）
+- PASS 压缩后的第一次请求不到预算的一半（压缩前最大 48324 → 压缩后 8274 token，预算 51200）
+- PASS 不会每回合都压：两次压缩之间至少隔 5 个回合（24 回合里压了 2 次）
+- PASS 每个发给模型的请求都在预算内（最大 48324 token）
+- PASS 和窗口本来就是 64K 的模型压缩时机、压缩后大小相同（64K 窗口：第 13、24 回合压缩，压缩后 8274 token）
+
+## ⑥ 小上限 · /compact（1M 窗口的模型设 16K 上限，工作区任务）
+
+- PASS 上下文在预算（0.8 × 16000 = 12800）内，/compact 之前没有自动压缩（6225 token）
+- PASS /compact 写出 reason manual 的检查点，摘要写成（compaction/end：summarized）
+- PASS 之后的请求以摘要开头，不含较早回合的原文
+- PASS 之后的上下文不到 /compact 前的一半（6225 → 2281 token）
 
 ## /compact 与 agent.compaction
 

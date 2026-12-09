@@ -37,7 +37,7 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 | `plan` 计划模式 | 只读调研：`write`、`edit` 拒绝；命令在 macOS 只读沙盒里跑（工作区即使在临时目录下也写不了，别的平台逐条问）；不暴露没有 `readOnlyHint` 的插件工具；每一步的运行时上下文加一段计划模式说明。另有 `exit_plan_mode({plan})`：经宿主 `questions.ask` 把 Markdown 计划交给人，选「开始做，自动接受编辑」或「开始做，每步都问」就切到对应模式、同一回合接着做，并写持久事件 `session/permission-mode`（`{mode, reason:"plan-approved"}`）让宿主跟着改；选「接着规划」或写了意见则留在计划模式，模型拿到意见。 |
 | `read-only` 只读 | 同计划模式，但没有 `exit_plan_mode`。 |
 
-设置方式：`session/prompt` 的 `permissionMode` 在本条消息入队前生效；`session/permission-mode/set {sessionId, mode}` 随时切换，从下一个工具调用起生效（运行中的回合也是），返回 `{mode}`。未知模式以 `Unknown permission mode` 拒绝。环境变量 `ALCOVE_PERMISSION_MAX`（组织上限）把所有会话夹在它以内；`ALCOVE_READ_ONLY=1` 仍然优先。子代理随父会话的当前模式，但没有 `exit_plan_mode`。重启后从日志里的 `session/permission-mode` 恢复，宿主下一条 prompt 带的模式为准。
+没给过模式的会话按进程启动时的 `ALCOVE_PERMISSION`（ADR 0018 的档位：`read-only`、`ask`、`workspace`、`full`，Alcove 以外的宿主仍按档位启动 Index），没有就是 `workspace`。设置方式：`session/prompt` 的 `permissionMode` 在本条消息入队前生效；`session/permission-mode/set {sessionId, mode}` 随时切换，从下一个工具调用起生效（运行中的回合也是），返回 `{mode}`。未知模式以 `Unknown permission mode` 拒绝。环境变量 `ALCOVE_PERMISSION_MAX`（组织上限）把所有会话夹在它以内；`ALCOVE_READ_ONLY=1` 仍然优先。子代理随父会话的当前模式，但没有 `exit_plan_mode`。重启后从日志里的 `session/permission-mode` 恢复，宿主下一条 prompt 带的模式为准。
 
 ## daily 引擎的会话日志文件契约
 
@@ -56,7 +56,7 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 
 压缩的判断、执行和持久化都在 Index（`lib/compaction.js` 决定保留什么，`lib/server.js` 写事件、调模型）。
 
-**策略来源。** `agent.compaction`（可选）由插件经 `session/prompt` 给出：`{budgetTokens?, retainTokens?, style?: "assistant"|"task", always?, model?: "default"|"tool"}`。`style:"assistant"` 是长期主会话：缺省 `always:true`（不受 Alcove「自动压缩」开关影响），预算缺省 `min(模型窗口, 128000) × 0.8`，保留缺省预算的 20%。没有这个字段的会话（工作区任务、子代理）照旧按 `ALCOVE_COMPACTION` 的 `auto/thresholdRatio/retainRatio` 算，`style` 为 `task`。写摘要缺省用会话模型，`model:"tool"` 改用 `ALCOVE_TOOL_MODEL`。`retainTokens` 必须小于 `budgetTokens`，否则整条 prompt 以 `Invalid session agent` 拒绝。
+**策略来源。** `agent.compaction`（可选）由插件经 `session/prompt` 给出：`{budgetTokens?, retainTokens?, style?: "assistant"|"task", always?, model?: "default"|"tool"}`。`style:"assistant"` 是长期主会话：缺省 `always:true`（不受 Alcove「自动压缩」开关影响），预算缺省 `min(模型窗口, 128000) × 0.8`，保留缺省预算的 20%。没有这个字段的会话（工作区任务、子代理）照旧按 `ALCOVE_COMPACTION` 的 `auto/thresholdRatio/retainRatio` 算，`style` 为 `task`：预算 = 模型窗口 × `thresholdRatio`，保留 = 预算 × `retainRatio / thresholdRatio`（夹在预算的 5%–50%，缺省 20%）。Alcove 给凭据设了上下文上限时，两个比例都按「上限 / 窗口」折算，所以保留量跟着上限缩小，不按窗口算。写摘要缺省用会话模型，`model:"tool"` 改用 `ALCOVE_TOOL_MODEL`。`retainTokens` 必须小于 `budgetTokens`，否则整条 prompt 以 `Invalid session agent` 拒绝。
 
 **何时压。** 每一步发请求之前估算上下文：有上一步的真实 usage 时为 usage 加之后新增内容，否则（刚恢复、刚压完、模型没报 usage）把系统提示、工具说明、运行时上下文和全部历史按 UTF-8 字节 ÷ 3 向上取整。超过预算就压，回合中途也一样。模型回超窗错误（context length 一类）时，按一半预算、且最多保留当前内容的四分之一紧急压缩，再重试这一步一次，step 编号不变。`/compact [要求]` 作为一条 prompt 在回合队列里手动压缩（同一条 prompt 带的 `agent` 先生效），不调对话模型，后面的文字作为特别要求交给写摘要的模型；它记为 `user/message.data.command:"compact"`，不进模型上下文。
 

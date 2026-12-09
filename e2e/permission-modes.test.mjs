@@ -164,6 +164,14 @@ try {
   s.check('under ALCOVE_PERMISSION_MAX=ask, 完全放行 still asks', asked('cap-full', 'write').length === 1 && capped.mode === 'ask')
   s.check('a plan approved into 自动接受编辑 runs capped at 确认每一步', resultText('cap-plan', 0).includes('(ask)') && asked('cap-plan', 'write').length === 1)
   await rt.close()
+  // ADR 0018's process tier is the mode of sessions given none; a
+  // session's own mode wins over it.
+  rt = await runtime(s, model, { ...bridge.env, ALCOVE_PERMISSION: 'ask' })
+  await run('tier-none', '', [['write', { file_path: 'tier-none.txt', content: 'x' }]])
+  await run('tier-own', 'workspace', [['write', { file_path: 'tier-own.txt', content: 'x' }]])
+  s.check('ALCOVE_PERMISSION=ask: a session given no mode asks, one given 工作区内放行 does not', asked('tier-none', 'write').length === 1 && asked('tier-own').length === 0 &&
+    exists('tier-own.txt'))
+  await rt.close()
   rt = await runtime(s, model, { ...bridge.env, ALCOVE_READ_ONLY: '1' })
   await run('ro-full', 'full', [['write', { file_path: 'ro.txt', content: 'x' }], ['bash', { command: 'echo hi > ro-b.txt' }]])
   s.check('ALCOVE_READ_ONLY=1 refuses writes and commands in 完全放行', results('ro-full').every((r) => r.isError) && !exists('ro.txt') && !exists('ro-b.txt') && resultText('ro-full', 0).includes('只读'))

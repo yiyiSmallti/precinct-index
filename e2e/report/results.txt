@@ -1,4 +1,20 @@
-npm test · Darwin/arm64 · node v24.22.1 · 2026-12-08
+npm test · Darwin/arm64 · node v24.22.1 · 2026-12-09
+PASS  plugin history and agent survive restart, with model and dispatch restricted to allowed tools
+PASS  steer and running inject enter the next step, while queue and duplicate IDs stay distinct
+PASS  first prompt restores a daily-engine log and appends after its last sequence
+PASS  ① 压缩后杀掉再恢复：请求以摘要开头、不含被压掉的原文
+PASS  ② 回合中途压缩：工具调用与结果不拆开，回合照常结束；瘦身不调模型
+PASS  ② 瘦身：保留区外的长工具结果只留头尾，够了就不写摘要
+PASS  ③ 写摘要失败：降级为机械截断，照常回答并带一句说明
+PASS  ④ 写检查点前强杀：恢复后上下文与压缩前一致，下次重新压
+PASS  ⑤ 模型回超窗错误：紧急压缩后重试成功
+PASS  ⑥ 模型设了远小于窗口的上限：自动压缩压到预算以下，和窗口本来就这么大的模型一样
+PASS  ⑥ 模型设了远小于窗口的上限：/compact 真的压缩
+PASS  /compact 手动压缩，不调对话模型；agent.compaction 校验
+PASS  复审：较早瘦身的结果跨 /compact 和重启仍是瘦身的；inject 模式的 /compact 也进队列
+PASS  复审：分段写摘要时某段为空就重试，不悄悄丢掉前面的段
+PASS  复审：降级检查点写完、回答没送出就被杀，重启后的回答仍带说明
+PASS  复审：上一版摘要比写摘要的模型窗口还大时，分段并入而不是整段塞进请求
 PASS  all six managed CLIs are offered under the config names precinct-cli sets
 PASS  servers start lazily (initialize alone does not spawn)
 PASS  original names and complete JSON schemas reach model, including paginated tools
@@ -34,9 +50,20 @@ PASS  server exit during tools/call becomes tool error without breaking the mode
 PASS  concurrent refresh failure skips server for every waiting session
 PASS  invalid config is logged and leaves built-in session usable
 PASS  fake model had no handler errors
+PASS  agent.context 每一步都在运行时上下文里，不进日志
+PASS  保留区里的一天：忘掉后下一次请求没有它，重启后也没有，别的天还在
+PASS  摘要里的一天：重写摘要去掉那一天，重启后也没有
+PASS  写新检查点前被杀：恢复时按遗忘标记机械去掉那一天
+PASS  重写摘要失败：新检查点机械去掉那一天，照常继续
+PASS  organization variables allow Index startup
+PASS  an explicit organization block returns its reason
+PASS  read-only workspaces reject mutations and shell calls
+PASS  empty write preserves the existing file
 PASS  the PNG read with read reaches the model as image data
 PASS  the tool result names the image and its size
 PASS  an image over 5 MiB is refused, not sent
+PASS  unknown session returns a JSON-RPC error and the process accepts the first turn
+PASS  live chunks share the final turn and step, with durable integer sequence numbers across restart
 PASS  session/wait stays pending while subagent runs
 PASS  subagent final answer reaches the parent synchronously
 PASS  ALCOVE_DEFAULT_MODEL selects child route and isolated context
@@ -115,10 +142,3 @@ PASS  session cancel ends a stalled proxy TLS handshake
 PASS  an unusable proxy does not stop Index when web tools are off
 PASS  session cancel aborts provider HTTP and settles wait
 PASS  unsupported search provider is rejected through initialize
-PASS  ① 压缩后杀掉再恢复：请求以摘要开头、不含被压掉的原文
-PASS  ② 回合中途压缩：工具调用与结果不拆开，回合照常结束；瘦身不调模型
-PASS  ② 瘦身：保留区外的长工具结果只留头尾，够了就不写摘要
-PASS  ③ 写摘要失败：降级为机械截断，照常回答并带一句说明
-PASS  ④ 写检查点前强杀：恢复后上下文与压缩前一致，下次重新压
-PASS  ⑤ 模型回超窗错误：紧急压缩后重试成功
-PASS  /compact 手动压缩，不调对话模型；agent.compaction 校验

@@ -18,13 +18,14 @@
 16. **搜索凭据泄漏**：读取后未删除 `ALCOVE_WEB_SEARCH_KEY`，导致 shell 子进程继承；HTTP 错误回显 key 到模型、事件或 stderr；抓取网页时误发搜索 key。使用本地假 provider 与假 key 验证，沿用 `ALCOVE_WEB_SEARCH.baseURL`，不调用真实服务。
 17. **`web_fetch` 越出公网或转换失真**：主机名解析到回环、私网、链路本地（云元数据）或映射 IPv6 仍被请求；校验后连接时二次解析换成私网地址；重定向跳进私网或无限跳转；HTML 未转 Markdown，或把 script、hidden、`display:none` 的文字带给模型；深层嵌套 HTML 卡住事件循环。e2e 只为假页面放行回环（`INDEX_E2E_FETCH_LOOPBACK=1`，启动即从环境删除，Alcove 不设）。
 18. **代理路径错位**：设了 `HTTP(S)_PROXY` 仍在本机解析主机名（fake-IP 下全部被拒），或绕过代理直连；私网 IP 字面量经代理放行；`NO_PROXY` 不生效；隧道 TLS 握手失败变成未捕获的 socket 错误；`createConnection` 被 `agent: false` 忽略而直接拨号源站。
-19. **压缩活不过重启或拆坏上下文**（ADR 0010 I2，[`compaction.test.mjs`](./compaction.test.mjs)，报告 [`report/compaction.md`](./report/compaction.md)）：恢复不认检查点、把被压掉的原文带回来；回合中途压缩把工具调用和结果拆开、丢掉这一回合主人的原话；写摘要失败时卡死对话或悄悄丢内容；写检查点前被杀留下压了一半的上下文，或半行检查点吞掉下一条事件；模型回超窗错误时直接结束回合；`/compact` 被当成普通消息发给模型。
+19. **压缩活不过重启或拆坏上下文**（ADR 0010 I2，[`compaction.test.mjs`](./compaction.test.mjs)，报告 [`report/compaction.md`](./report/compaction.md)）：恢复不认检查点、把被压掉的原文带回来；回合中途压缩把工具调用和结果拆开、丢掉这一回合主人的原话；写摘要失败时卡死对话或悄悄丢内容；写检查点前被杀留下压了一半的上下文，或半行检查点吞掉下一条事件；模型回超窗错误时直接结束回合；`/compact` 被当成普通消息发给模型；给模型设了远小于窗口的上下文上限（Alcove 按「上限 / 窗口」折算 `ALCOVE_COMPACTION`）时，保留量仍按窗口算、几乎占满预算，于是每回合都压、压完仍贴着预算，`/compact` 也压不下去。
 
 20. **权限模式失守、错切或卡住**（Index 对话里像 Claude Code 的五种模式，[`permission-modes.test.mjs`](./permission-modes.test.mjs)）：
     - 模式不生效：「确认每一步」下工作区内的写入、命令不弹确认；「自动接受编辑」下编辑仍弹或命令不弹；「完全放行」下仍弹，或命令仍在沙盒里；不带模式时行为和以前不一样。
     - 计划模式漏写：`write`／`edit` 改得了文件；macOS 上 `bash` 写得进工作区；非只读的插件 MCP 工具仍出现在工具表里；`exit_plan_mode` 在别的模式或子代理里也出现。
     - 计划审批错位：批准后模式没切，同一回合里的写入仍被拒；用户在「其他」里写了意见却被当成批准；没批准却改了模式；切换不发持久事件，Alcove 下一条消息又把模式改回计划。
     - 上限失守：`ALCOVE_PERMISSION_MAX` 比所选模式严时仍按所选的放行（包括计划批准后切去的模式）；`ALCOVE_READ_ONLY=1` 被任何模式放宽。
+    - 和 ADR 0018 的进程档位打架：按 `ALCOVE_PERMISSION` 启动的进程里，没给模式的会话不按这一档；或者这一档盖过了会话自己的模式。
     - 子代理越权：子代理不跟父会话的模式，或父会话中途切了模式，子代理还按旧的。
     - 中途切换：回合进行中 `session/permission-mode/set` 没在下一次工具调用时生效；非法模式被接受；给本进程没加载的会话切模式时凭空造出一个会话。
     - 双重确认：「确认每一步」下越出工作区的写入、要提权的命令弹两次卡。
