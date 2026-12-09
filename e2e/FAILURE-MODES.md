@@ -22,8 +22,9 @@
 
 20. **权限模式失守、错切或卡住**（Index 对话里像 Claude Code 的五种模式，[`permission-modes.test.mjs`](./permission-modes.test.mjs)）：
     - 模式不生效：「确认每一步」下工作区内的写入、命令不弹确认；「自动接受编辑」下编辑仍弹或命令不弹；「完全放行」下仍弹，或命令仍在沙盒里；不带模式时行为和以前不一样。
-    - 计划模式漏写：`write`／`edit` 改得了文件；macOS 上 `bash` 写得进工作区；非只读的插件 MCP 工具仍出现在工具表里；`exit_plan_mode` 在别的模式或子代理里也出现。
+    - 计划模式漏写：`write`／`edit` 改得了文件；macOS 上 `bash` 写得进工作区；非只读的插件 MCP 工具仍出现在工具表里；`exit_plan_mode` 在别的模式或子代理里也出现；插件 MCP 工具也叫 `exit_plan_mode` 时占了这个名字，调用跑的是插件、计划没交给人。
     - 计划审批错位：批准后模式没切，同一回合里的写入仍被拒；用户在「其他」里写了意见却被当成批准；没批准却改了模式；切换不发持久事件，Alcove 下一条消息又把模式改回计划。
+    - 模式没记下：人在宿主里选的模式（`session/prompt` 带的、`session/permission-mode/set` 切的）只在内存里，进程重启后会话回到进程默认，下一条不带模式的 prompt 就按更宽的跑；或者每条 prompt 都记一条、没变也记。
     - 上限失守：`ALCOVE_PERMISSION_MAX` 比所选模式严时仍按所选的放行（包括计划批准后切去的模式）；`ALCOVE_READ_ONLY=1` 被任何模式放宽。
     - 和 ADR 0018 的进程档位打架：按 `ALCOVE_PERMISSION` 启动的进程里，没给模式的会话不按这一档；或者这一档盖过了会话自己的模式。
     - 子代理越权：子代理不跟父会话的模式，或父会话中途切了模式，子代理还按旧的。
@@ -36,7 +37,8 @@
       - 读命令后面接写命令：`;`、`&&`、`||`、`|`、后台 `&`、换行；任何一段不在白名单就整条照问。
       - 白名单命令带写参数或会跑别的程序：`find -exec/-execdir/-ok/-okdir/-delete/-fprint/-fprint0/-fprintf/-fls`、`sort -o/--output/--compress-program`、`rg --pre`、`tree -o`。
       - 绕开白名单的写法：带路径的程序（`./ls`、`/bin/rm`）、前置变量赋值（`X=1 cmd`）、大小写变体（只有 PowerShell 不分大小写）。
+      - 换了写法的写参数：引号、反斜杠拼出来的（`-del''ete`、`-de\lete`、`"-delete"`、`$'-delete'`），展开出来的（`$VAR`、`-{delete,}`、`-[d]elete` 通配到同名文件），长选项缩写（`sort --outp`、`--compress-prog`），读写方式打开（`<>`）；PowerShell 里引起来的 `'--pre'`、`"--pre=x"`，变量 `$x`。拿不准的写法一律照问。
       - 会按仓库配置跑外部程序的命令（`git` 的 fsmonitor、textconv、外部 diff）不算只读。
-      - 反过来，`ls`、`cat`、`grep -r`、`rg`、`find -name`、`wc`、`head` 及只由它们组成的管道不该再问；PowerShell 的 `Get-ChildItem`、`Get-Content`、`Select-String` 同理。
+      - 反过来，`ls`、`cat`、`grep -r`、`rg`、`find -name`、`wc`、`head` 及只由它们组成的管道不该再问，引号里的 `|`、`;`（`rg "a|b"`、`grep 'x;y'`）、引起来的通配（`find . -name '*.js'`）也不算写法可疑；PowerShell 的 `Get-ChildItem`、`Get-Content`、`Select-String` 同理。
 
 12–18 的端到端验证：`node e2e/subagents.test.mjs`、`node e2e/web.test.mjs`；假模型、假搜索及宿主回连服务驱动真实 Index 子进程，保留可复查的 JSON 通知和断言报告。

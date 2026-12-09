@@ -37,7 +37,7 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 | `plan` 计划模式 | 只读调研：`write`、`edit` 拒绝；命令在 macOS 只读沙盒里跑（工作区即使在临时目录下也写不了，别的平台逐条问）；不暴露没有 `readOnlyHint` 的插件工具；每一步的运行时上下文加一段计划模式说明。另有 `exit_plan_mode({plan})`：经宿主 `questions.ask` 把 Markdown 计划交给人，选「开始做，自动接受编辑」或「开始做，每步都问」就切到对应模式、同一回合接着做，并写持久事件 `session/permission-mode`（`{mode, reason:"plan-approved"}`）让宿主跟着改；选「接着规划」或写了意见则留在计划模式，模型拿到意见。 |
 | `read-only` 只读 | 同计划模式，但没有 `exit_plan_mode`。 |
 
-没给过模式的会话按进程启动时的 `ALCOVE_PERMISSION`（ADR 0018 的档位：`read-only`、`ask`、`workspace`、`full`，Alcove 以外的宿主仍按档位启动 Index），没有就是 `workspace`。设置方式：`session/prompt` 的 `permissionMode` 在本条消息入队前生效；`session/permission-mode/set {sessionId, mode}` 随时切换，从下一个工具调用起生效（运行中的回合也是），返回 `{mode}`。未知模式以 `Unknown permission mode` 拒绝。环境变量 `ALCOVE_PERMISSION_MAX`（组织上限）把所有会话夹在它以内；`ALCOVE_READ_ONLY=1` 仍然优先。子代理随父会话的当前模式，但没有 `exit_plan_mode`。重启后从日志里的 `session/permission-mode` 恢复，宿主下一条 prompt 带的模式为准。
+没给过模式的会话按进程启动时的 `ALCOVE_PERMISSION`（ADR 0018 的档位：`read-only`、`ask`、`workspace`、`full`，Alcove 以外的宿主仍按档位启动 Index），没有就是 `workspace`。设置方式：`session/prompt` 的 `permissionMode` 在本条消息入队前生效；`session/permission-mode/set {sessionId, mode}` 随时切换，从下一个工具调用起生效（运行中的回合也是），返回 `{mode}`。未知模式以 `Unknown permission mode` 拒绝。环境变量 `ALCOVE_PERMISSION_MAX`（组织上限）把所有会话夹在它以内；`ALCOVE_READ_ONLY=1` 仍然优先。子代理随父会话的当前模式，但没有 `exit_plan_mode`。人选的模式（`permissionMode`、`session/permission-mode/set`）变了就写一条持久事件 `session/permission-mode/set`（`{mode}`，宿主不必显示），重启后从日志里的这两种事件恢复，不带模式的 prompt 沿用；宿主下一条 prompt 带的模式为准。插件 MCP 工具也叫 `exit_plan_mode` 时改用别名。
 
 ## daily 引擎的会话日志文件契约
 

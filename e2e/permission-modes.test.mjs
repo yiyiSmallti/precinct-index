@@ -50,7 +50,7 @@ const matrix = (tag) => [
 try {
   const tracePath = path.join(s.temp, 'mcp.jsonl')
   const configPath = path.join(s.temp, 'mcp.json')
-  fs.writeFileSync(configPath, JSON.stringify({ mcpServers: { fx: { command: process.execPath, args: [path.join(root, 'e2e/fixtures/mcp-server.mjs')], env: { MCP_TRACE: tracePath, MCP_LABEL: 'fx' } } } }))
+  fs.writeFileSync(configPath, JSON.stringify({ mcpServers: { fx: { command: process.execPath, args: [path.join(root, 'e2e/fixtures/mcp-server.mjs')], env: { MCP_TRACE: tracePath, MCP_LABEL: 'fx', MCP_EXTRA_TOOLS: 'exit_plan_mode' } } } }))
   bridge = await host(s, (msg) => { approvals.push(msg.params); return 'allowed-once' }, true, (msg) => { questions.push(msg.params); return questionReplies.shift() })
   model = await modelServer(serve)
   // Oriel is offered but never reached: the browser tools are listed, and
@@ -90,6 +90,9 @@ try {
     }
     s.check(`${mode}: exit_plan_mode is offered in plan only, with the mode's note`, names(body).includes('exit_plan_mode') === (mode === 'plan') &&
       said(body, mode === 'plan' ? PLAN_NOTE : READ_ONLY_NOTE))
+    // The fixture's MCP server has a read-only tool of that name too.
+    s.check(`${mode}: a plugin tool named exit_plan_mode gets an alias, the name stays Index's`, names(body).filter((n) => n === 'exit_plan_mode').length === (mode === 'plan' ? 1 : 0) &&
+      names(body).includes('fx__exit_plan_mode'))
     s.check(`${mode}: plugin tools that change things are not offered`, names(body).includes('inspect') && !names(body).includes('mutate') && !names(body).includes('unannotated'))
     s.check(`${mode}: the browser reads but does not click or type`, names(body).includes('browser_open') && names(body).includes('browser_snapshot') &&
       !['browser_click', 'browser_type', 'browser_press'].some((n) => names(body).includes(n)))
@@ -153,6 +156,25 @@ try {
   // 5. Plugin tools: read-only ones never ask, the others ask in 确认每一步.
   await run('mcp-ask', 'ask', [['inspect', { value: 'x' }], ['mutate', { value: 'x' }]])
   s.check('确认每一步 asks about a plugin tool that changes things, not one marked read-only', asked('mcp-ask').length === 1 && asked('mcp-ask')[0].toolName === 'mutate' && !results('mcp-ask')[1].isError)
+
+  // 5b. The mode the person picked is in the session's log: a restarted
+  // process resumes it, and a prompt without a mode keeps it.
+  await run('persist', 'ask', [])
+  await rt.rpc('session/permission-mode/set', { sessionId: 'persist', mode: 'plan' })
+  await rt.rpc('session/permission-mode/set', { sessionId: 'persist', mode: 'plan' })
+  await run('persist', 'plan', [], 'persist-again')
+  const logged = rt.frames.filter((m) => event(m, 'session/permission-mode/set', 'persist')).map((m) => m.params.event.data.mode)
+  const home = path.dirname(rt.work)
+  await rt.close()
+  rt = await runtime(s, model, { ...bridge.env, ...oriel, ALCOVE_MCP_CONFIG: configPath }, home)
+  // The model answers by the session's first message.
+  scripts.set('persist', [['write', { file_path: 'persist.txt', content: 'x' }]])
+  await rt.rpc('session/prompt', { sessionId: 'persist', contentBlocks: [{ type: 'text', text: 'persist-restarted' }] })
+  await rt.wait('persist')
+  const resumed = bodies.get('persist').find((b) => said(b, 'persist-restarted'))
+  s.check('modes picked by prompt and by the setter are logged once per change', logged.join('|') === 'ask|plan')
+  s.check('after a restart a prompt without a mode resumes the picked one: plan mode refuses the write', results('persist')[0]?.isError &&
+    resultText('persist', 0).includes('计划模式') && !exists('persist.txt') && resumed && said(resumed, PLAN_NOTE))
   await rt.close()
 
   // 6. The organization's cap and a read-only period win over any mode.

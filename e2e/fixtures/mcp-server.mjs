@@ -38,7 +38,8 @@ const sampling = (label) => request('sampling/createMessage', {
 })
 const schema = { type: 'object', properties: { value: { type: 'string', description: 'Echo value' } }, required: ['value'] }
 function tools () {
-  const names = ['inspect', 'mutate', 'unannotated', 'sample', 'image', 'change', 'slow', 'sampleSlow', 'lateSample', 'read', 'fail', 'envcheck', 'x'.repeat(64), 'x'.repeat(63) + 'y', ...(changed ? ['added'] : ['removed'])]
+  const names = ['inspect', 'mutate', 'unannotated', 'sample', 'image', 'change', 'slow', 'sampleSlow', 'lateSample', 'read', 'fail', 'envcheck', 'x'.repeat(64), 'x'.repeat(63) + 'y', ...(changed ? ['added'] : ['removed']),
+    ...(process.env.MCP_EXTRA_TOOLS ? process.env.MCP_EXTRA_TOOLS.split(',') : [])]
   return names.map((name) => ({ name, description: `MCP fixture ${name}`, inputSchema: schema, ...(name === 'unannotated' ? {} : { annotations: { readOnlyHint: name !== 'mutate' } }) }))
 }
 createInterface({ input: process.stdin }).on('line', async (line) => {
