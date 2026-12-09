@@ -4,7 +4,10 @@
 //   a mid-turn cut separates a tool call from its result, or drops the turn's request;
 //   a failed summary stalls the session or silently loses history;
 //   a kill before the checkpoint leaves a half-compacted context;
-//   a context-overflow error ends the turn instead of compacting and retrying.
+//   a context-overflow error ends the turn instead of compacting and retrying;
+//   a model capped far below its window (ALCOVE_COMPACTION scaled by cap /
+//   window) keeps nearly the whole budget verbatim, so it compacts every turn
+//   and /compact does nothing.
 // Each case appends its evidence to e2e/report/compaction.md.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -24,26 +27,35 @@ const proj = messages => messages.filter(m => !textOf(m).startsWith('<system-rem
 const isSummaryReq = r => !r.tools.length && /滚动摘要|进度摘要/.test(r.systemPrompt)
 const pad = (marker, n = 1200) => `${marker} ` + 'x'.repeat(n)
 
+// compaction null: no agent.compaction, the session follows ALCOVE_COMPACTION
+// like a workspace task or a subagent.
 function agent (compaction) {
-  return { systemPrompt: 'Index test', tools: ['read'], compaction: { style: 'assistant', ...compaction } }
+  return { systemPrompt: 'Index test', tools: ['read'], ...(compaction === null ? {} : { compaction: { style: 'assistant', ...compaction } }) }
 }
 
-function fixture (t, name) {
+// alcoveCompaction is ALCOVE_COMPACTION as Alcove sends it for a model whose
+// credential caps its context below the window (precinct-alcove
+// internal/app/app.go tuning): both ratios scaled by cap / window.
+function alcoveCompaction (cap, window, pct = 80) {
+  const scale = cap && cap < window ? cap / window : 1
+  return JSON.stringify({ auto: true, thresholdRatio: pct / 100 * scale, retainRatio: 0.16 * scale })
+}
+
+function fixture (t, name, evidence = { name, checks: [] }) {
   const home = tempHome(t)
   const file = n => fileURLToPath(new URL(n, home))
   const trace = file('model.jsonl')
   const log = join(file('.'), 'sessions', sessionId, 'events.jsonl')
-  const evidence = { name, checks: [] }
-  report.push(evidence)
+  if (!report.includes(evidence)) report.push(evidence)
   const check = (label, ok, detail) => {
     evidence.checks.push({ label, ok: Boolean(ok), detail })
     assert.ok(ok, `${label}${detail ? `: ${detail}` : ''}`)
   }
   let runs = 0
-  const start = async (script, window = '262144') => {
+  const start = async (script, window = '262144', env = {}) => {
     const scriptFile = file(`script-${++runs}.json`)
     writeFileSync(scriptFile, JSON.stringify(script))
-    const rpc = indexProcess(t, home, { MODEL_SCRIPT: scriptFile, MODEL_TRACE: trace, FIXTURE_CONTEXT_WINDOW: window })
+    const rpc = indexProcess(t, home, { MODEL_SCRIPT: scriptFile, MODEL_TRACE: trace, FIXTURE_CONTEXT_WINDOW: window, ...env })
     await rpc.call('initialize', { provider: 'parent', model: 'main' })
     return rpc
   }
@@ -63,7 +75,7 @@ after(() => {
     '',
     `\`node --test e2e/compaction.test.mjs\` · ${process.platform}/${process.arch} · node ${process.version} · ${new Date().toISOString().slice(0, 10)}`,
     '',
-    '假模型（`e2e/model-fixture.mjs`，写摘要的请求单独排队）、小预算（`agent.compaction`）；运行时、RPC、工具和会话日志都是真的。',
+    '假模型（`e2e/model-fixture.mjs`，写摘要的请求单独排队）、小预算（`agent.compaction`，⑥ 用 Alcove 按上限折算的 `ALCOVE_COMPACTION`）；运行时、RPC、工具和会话日志都是真的。',
     ''
   ]
   for (const { name, checks } of report) {
@@ -241,6 +253,64 @@ test('⑤ 模型回超窗错误：紧急压缩后重试成功', { timeout: 30000
   f.check('重试成功的回答送达，step 编号不因重试增加', events.findLast(e => e.type === 'assistant/message').data.message.content[0].text === 'answered after retry' &&
     events.findLast(e => e.type === 'assistant/message').data.step === 1)
   f.check('没有错误的 turn/end', !events.some(e => e.type === 'turn/end' && e.data.reason.kind === 'error'))
+  await rpc.call('shutdown')
+})
+
+// Context of a request in tokens, estimated as Index does (UTF-8 bytes / 3).
+const contextTokens = r => r.messages.reduce((n, m) => n + Math.ceil(Buffer.byteLength(textOf(m)) / 3), 0)
+
+test('⑥ 模型设了远小于窗口的上限：自动压缩压到预算以下，和窗口本来就这么大的模型一样', { timeout: 120000 }, async t => {
+  const evidence = { name: '⑥ 小上限 · 自动压缩（1M 窗口的模型设 64K 上限，工作区任务）', checks: [] }
+  const turns = 24
+  // Each turn adds about 4000 tokens; the budget is 0.8 × 64000 = 51200.
+  const run = async (window, cap) => {
+    const f = fixture(t, evidence.name, evidence)
+    const rpc = await f.start({ steps: Array(turns).fill({}) }, String(window), { ALCOVE_COMPACTION: alcoveCompaction(cap, window) })
+    for (let i = 1; i <= turns; i++) assert.equal(await f.turn(rpc, pad(`TURN-${i}`, 12000), null), 'completed')
+    await rpc.call('shutdown')
+    const main = jsonLines(f.trace).filter(r => !isSummaryReq(r))
+    const events = jsonLines(f.log)
+    const starts = events.filter(e => e.type === 'compaction/start')
+    const firstAfter = main.find(r => proj(r.messages)[0].startsWith(`user:${SUMMARY_HEADER}`))
+    return { f, events, sizes: main.map(contextTokens), starts, compactedAt: starts.map(e => e.data.turn), after: firstAfter && contextTokens(firstAfter) }
+  }
+  const capped = await run(1000000, 64000)
+  const native = await run(64000, 0)
+  const budget = 51200
+  const { f } = capped
+  for (const [label, r] of [['1M 窗口设 64K 上限', capped], ['64K 窗口', native]]) {
+    t.diagnostic(`${label}：第 ${r.compactedAt.join(',')} 回合压缩；压缩后第一次请求 ${r.after} token；各次请求 ${r.sizes.join(',')}`)
+  }
+  f.check('上下文超过预算时自动压缩，写出 reason budget 的检查点',
+    capped.events.some(e => e.type === 'context/checkpoint' && e.data.reason === 'budget') && capped.starts.every(e => e.data.reason === 'budget'),
+    `ALCOVE_COMPACTION=${alcoveCompaction(64000, 1000000)}，第 ${capped.compactedAt.join('、')} 回合压缩`)
+  f.check('压缩后的第一次请求不到预算的一半', capped.after <= budget / 2, `压缩前最大 ${Math.max(...capped.sizes)} → 压缩后 ${capped.after} token，预算 ${budget}`)
+  const gaps = capped.compactedAt.slice(1).map((n, i) => n - capped.compactedAt[i])
+  f.check('不会每回合都压：两次压缩之间至少隔 5 个回合', gaps.every(g => g >= 5), `${turns} 回合里压了 ${capped.starts.length} 次`)
+  f.check('每个发给模型的请求都在预算内', capped.sizes.every(n => n <= budget), `最大 ${Math.max(...capped.sizes)} token`)
+  f.check('和窗口本来就是 64K 的模型压缩时机、压缩后大小相同',
+    JSON.stringify(capped.compactedAt) === JSON.stringify(native.compactedAt) && capped.after === native.after,
+    `64K 窗口：第 ${native.compactedAt.join('、')} 回合压缩，压缩后 ${native.after} token`)
+})
+
+test('⑥ 模型设了远小于窗口的上限：/compact 真的压缩', { timeout: 30000 }, async t => {
+  const f = fixture(t, '⑥ 小上限 · /compact（1M 窗口的模型设 16K 上限，工作区任务）')
+  const window = 1000000
+  const rpc = await f.start({ steps: Array(7).fill({}) }, String(window), { ALCOVE_COMPACTION: alcoveCompaction(16000, window) })
+  for (let i = 1; i <= 6; i++) assert.equal(await f.turn(rpc, pad(`TURN-${i}`, 3000), null), 'completed')
+  const before = contextTokens(jsonLines(f.trace).at(-1))
+  f.check('上下文在预算（0.8 × 16000 = 12800）内，/compact 之前没有自动压缩', !jsonLines(f.log).some(e => e.type === 'compaction/start'), `${before} token`)
+  assert.equal(await f.turn(rpc, '/compact', null), 'completed')
+  const events = jsonLines(f.log)
+  f.check('/compact 写出 reason manual 的检查点，摘要写成',
+    events.some(e => e.type === 'context/checkpoint' && e.data.reason === 'manual') && events.findLast(e => e.type === 'compaction/end')?.data.outcome === 'summarized',
+    `compaction/end：${events.findLast(e => e.type === 'compaction/end')?.data.outcome ?? '没有'}`)
+  assert.equal(await f.turn(rpc, 'AFTER-COMPACT', null), 'completed')
+  const last = jsonLines(f.trace).at(-1)
+  const texts = proj(last.messages)
+  f.check('之后的请求以摘要开头，不含较早回合的原文', texts[0].startsWith(`user:${SUMMARY_HEADER}`) && !texts.some(x => x.includes('TURN-1 ')))
+  const after = contextTokens(last)
+  f.check('之后的上下文不到 /compact 前的一半', after < before / 2, `${before} → ${after} token`)
   await rpc.call('shutdown')
 })
 
