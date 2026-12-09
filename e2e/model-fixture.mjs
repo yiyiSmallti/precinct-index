@@ -48,7 +48,8 @@ export async function createLlmRegistry () {
     // {steps, summaries}: summary requests (no tools, summary prompt) take from
     // their own queue, so a test does not have to predict when compaction runs.
     // summaries "days" writes first-run summaries (daySummary), each after
-    // summaryDelayMs; badDays get one without their section.
+    // summaryDelayMs; badDays get one without their section; summaryGate
+    // holds one day's. Other summary requests (a forget's rewrite) get SUMMARY.
     const steps = Array.isArray(script) ? script : script.steps
     const days = script.summaries === 'days'
     const summaries = Array.isArray(script) || days ? [] : (script.summaries || [])
@@ -59,6 +60,9 @@ export async function createLlmRegistry () {
         const summary = !tools.length && /滚动摘要|进度摘要/.test(systemPrompt)
         if (summary && days) {
           await delay(script.summaryDelayMs || 0, undefined, { signal })
+          // summaryGate {day, file}: that day's summary waits until the file exists.
+          const gate = script.summaryGate
+          if (gate && systemPrompt.includes(`这一段是 ${gate.day}`)) while (!existsSync(gate.file)) await delay(10, undefined, { signal })
           const text = daySummary(systemPrompt, messages[0].content[0].text, script.badDays)
           return { message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', usage: { input: 100, output: 50 } } }
         }

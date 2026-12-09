@@ -19,6 +19,10 @@
 //   crosses midnight in the next day's summary request;
 //   an overflow during the run cannot shorten the latest step's tool result
 //   and ends the turn with an error.
+//   forgetting the day a call's result came on leaves the call, summarized
+//   the day before, in the summary;
+//   messages a turn trimmed during the run are gone for good once it ends;
+//   the same message sent twice at once is taken twice.
 // Each case appends its evidence to e2e/report/backfill.md.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -329,5 +333,61 @@ test('整理期间忘掉一天：跨午夜的调用和结果整个不发；超�
   const sent = JSON.stringify(summaryReqs.map(r => r.messages))
   f.check('跨午夜的调用和它第二天的结果都没发给写摘要的模型', !sent.includes('CROSS-RESULT') && !sent.includes('CROSS-ASK') && !sent.includes(`TOPIC-d${pad(4)}-`))
   f.check('第二天其余的对话照常整理', summaryReqs.some(r => r.systemPrompt.includes(`这一段是 ${b.day(3)}`) && JSON.stringify(r.messages).includes(topic(3, 1))))
+  await rpc.call('shutdown')
+})
+
+test('整理期间忘掉调用结果所在的一天：前一天已整理进摘要的那次调用一起删；整理期间截掉的消息整理完放回；同一条消息并发重发只收一次', { timeout: 60000 }, async t => {
+  const f = fixture(t, '忘掉跨午夜调用的后一天、截掉的消息放回、并发重发')
+  const b = builder(f.log)
+  b.push('session/title', b.at(6, 8), { title: '主会话' })
+  for (let d = 6; d >= 1; d--) {
+    for (let i = 1; i <= 3; i++) b.exchange(d, 9 + i, `${topic(d, i)} ` + '帮我看看这份周报的数字对不对，'.repeat(150), `看过了 ${topic(d, i)}，` + '数字大体没问题，'.repeat(300))
+    if (d === 4) {
+      const turn = b.nextTurn()
+      b.push('user/message', b.at(d, 23, 50), { id: 'u-cross', role: 'user', content: [{ type: 'text', text: 'CROSS-ASK 读一下合同' }], source: { kind: 'user' } })
+      b.push('assistant/message', b.at(d, 23, 59), { turn, step: 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c-cross', name: 'read', arguments: '{"file_path":"TOPIC-secret.md"}' }] }, usage: { inputTokens: 900, outputTokens: 20 } })
+      b.push('tool/result', b.at(d - 1, 0, 1), { message: { role: 'tool', toolCallId: 'c-cross', toolName: 'read', isError: false, content: [{ type: 'text', text: 'CROSS-RESULT 合同原文' }] } })
+      b.push('assistant/message', b.at(d - 1, 0, 2), { turn, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '读完了。' }] }, usage: { inputTokens: 900, outputTokens: 20 } })
+      b.push('turn/end', b.at(d - 1, 0, 2), { reason: { kind: 'completed' } })
+    }
+  }
+  b.save()
+  const big = f.file('big.txt')
+  writeFileSync(big, Array.from({ length: 800 }, (_, i) => `BIG-LINE-${i} ` + 'x'.repeat(70)).join('\n'))
+  const gate = f.file('gate')
+  const overflow = { error: "This model's maximum context length is 2048 tokens. However, your messages resulted in 3100 tokens." }
+  const rpc = await f.start({
+    steps: [{ text: '在的' }, { calls: [{ name: 'read', id: 'call-big', args: { file_path: big } }] }, overflow, { text: 'answered after retry' }, { text: '在的' }],
+    summaries: 'days', summaryDelayMs: 50, summaryGate: { day: b.day(3), file: gate }
+  })
+  const agent = { systemPrompt: 'Index test', tools: ['read'], compaction: { style: 'assistant', ...BUDGET } }
+  const prompt = { sessionId, messageId: 'dup-1', contentBlocks: [{ type: 'text', text: 'HELLO-1' }], agent }
+  const answers = await rpc.batch([['session/prompt', prompt], ['session/prompt', prompt]])
+  await rpc.call('session/wait', { sessionId })
+  const ids = jsonLines(f.log).filter(e => e.type === 'user/message' && e.data.id === 'dup-1').length
+  f.check('同一条消息两次同时送到：只记一次、只答一次', ids === 1 && answers.filter(a => a.duplicate).length === 1, JSON.stringify(answers))
+
+  await f.until(() => f.firstRun().some(e => e.data.backfill.day === b.day(4)))
+  const callDay = f.firstRun().find(e => e.data.backfill.day === b.day(4))
+  f.check('调用那天已整理进摘要，摘要里有那次调用的参数', callDay.data.summary.includes('TOPIC-secret'))
+  assert.equal(await f.turn(rpc, `/forget ${b.day(3)}`), 'completed')
+  const events = jsonLines(f.log)
+  const mark = events.find(e => e.type === 'context/forget')
+  const forgetCp = events.find(e => e.type === 'context/checkpoint' && e.data.reason === 'forget')
+  f.check('遗忘标记记下跨午夜那次调用所在的前一天', mark?.data.reach?.days?.includes(b.day(4)), JSON.stringify(mark?.data.reach))
+  f.check('忘掉结果那天时，摘要被重写，那次调用的参数不在了', forgetCp && !forgetCp.data.summary.includes('TOPIC-secret'))
+
+  const kind = await f.turn(rpc, 'READ-BIG 读一下 big.txt')
+  f.check('整理期间超窗，回合照常完成', kind === 'completed')
+  writeFileSync(gate, '')
+  await f.until(() => f.firstRun().some(e => e.data.backfill.done === e.data.backfill.total))
+  const after = jsonLines(f.log).filter(e => e.type === 'context/checkpoint' && e.seq > mark.seq)
+  f.check('遗忘之后的检查点都没有那次调用的参数', after.length > 0 && after.every(e => !e.data.summary.includes('TOPIC-secret')), `${after.length} 个`)
+  const doneAt = jsonLines(f.trace).length
+  assert.equal(await f.turn(rpc, '/compact'), 'completed')
+  assert.equal(await f.turn(rpc, 'AFTER 整理完了'), 'completed')
+  const later = jsonLines(f.trace).slice(doneAt)
+  const kept = later.some(r => JSON.stringify(r.messages).includes(topic(1, 3)))
+  f.check('超窗时截掉的保留区消息，整理完放回上下文：之后的摘要或请求里有它', kept && JSON.stringify(f.lastMain().messages).includes('READ-BIG'))
   await rpc.call('shutdown')
 })
