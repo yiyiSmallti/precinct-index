@@ -53,7 +53,10 @@ try {
   fs.writeFileSync(configPath, JSON.stringify({ mcpServers: { fx: { command: process.execPath, args: [path.join(root, 'e2e/fixtures/mcp-server.mjs')], env: { MCP_TRACE: tracePath, MCP_LABEL: 'fx' } } } }))
   bridge = await host(s, (msg) => { approvals.push(msg.params); return 'allowed-once' }, true, (msg) => { questions.push(msg.params); return questionReplies.shift() })
   model = await modelServer(serve)
-  rt = await runtime(s, model, { ...bridge.env, ALCOVE_MCP_CONFIG: configPath })
+  // Oriel is offered but never reached: the browser tools are listed, and
+  // a click that got past the gate would fail on the missing socket.
+  const oriel = { ORIEL_HOST: path.join(s.temp, 'no-oriel.sock'), ORIEL_HOST_TOKEN: 'x' }
+  rt = await runtime(s, model, { ...bridge.env, ...oriel, ALCOVE_MCP_CONFIG: configPath })
 
   // 1. The modes against the same four actions: a write in the workspace, a
   // command writing there, a write the workspace rule always asks about
@@ -82,14 +85,17 @@ try {
     if (darwin) {
       s.check(`${mode}: commands run read-only on macOS without asking — the write fails, ls works`, asked(id).length === 0 && results(id)[1].isError && !exists(`${mode}-b.txt`) && !results(id)[3].isError)
     } else {
-      s.check(`${mode}: commands ask where no sandbox keeps them read-only`, asked(id, 'bash').length === 2 && asked(id, 'bash')[0].reason.includes('read-only'))
+      s.check(`${mode}: where no sandbox keeps commands read-only, the write asks and ls runs without asking`, asked(id, 'bash').length === 1 &&
+        asked(id, 'bash')[0].reason.includes('read-only') && asked(id, 'bash')[0].reason.includes('>') && !results(id)[3].isError)
     }
     s.check(`${mode}: exit_plan_mode is offered in plan only, with the mode's note`, names(body).includes('exit_plan_mode') === (mode === 'plan') &&
       said(body, mode === 'plan' ? PLAN_NOTE : READ_ONLY_NOTE))
     s.check(`${mode}: plugin tools that change things are not offered`, names(body).includes('inspect') && !names(body).includes('mutate') && !names(body).includes('unannotated'))
+    s.check(`${mode}: the browser reads but does not click or type`, names(body).includes('browser_open') && names(body).includes('browser_snapshot') &&
+      !['browser_click', 'browser_type', 'browser_press'].some((n) => names(body).includes(n)))
   }
-  s.check('other modes offer no exit_plan_mode and no mode note', ['m-default', 'm-ask', 'm-edits', 'm-full'].every((id) => !names(bodies.get(id)[0]).includes('exit_plan_mode') &&
-    !said(bodies.get(id)[0], PLAN_NOTE) && !said(bodies.get(id)[0], READ_ONLY_NOTE)))
+  s.check('other modes offer no exit_plan_mode and no mode note, and the browser clicks', ['m-default', 'm-ask', 'm-edits', 'm-full'].every((id) => !names(bodies.get(id)[0]).includes('exit_plan_mode') &&
+    !said(bodies.get(id)[0], PLAN_NOTE) && !said(bodies.get(id)[0], READ_ONLY_NOTE) && names(bodies.get(id)[0]).includes('browser_click')))
 
   // 2. Plan mode end to end: refused write, notes instead of approval,
   // approval into 自动接受编辑, then the same turn writes.
@@ -121,6 +127,10 @@ try {
     { before: async () => { switched = await rt.rpc('session/permission-mode/set', { sessionId: 'switch', mode: 'ask' }) }, call: ['write', { file_path: 'sw-b.txt', content: 'x' }] }
   ])
   s.check('a mid-turn switch to 确认每一步 asks from the next tool call', switched?.mode === 'ask' && asked('switch', 'write').length === 1 && asked('switch', 'write')[0].reason.includes('sw-b.txt'))
+  await run('switch-browser', 'workspace', [
+    { before: async () => { await rt.rpc('session/permission-mode/set', { sessionId: 'switch-browser', mode: 'plan' }) }, call: ['browser_click', { ref: 'e1' }] }
+  ])
+  s.check('a click picked before a switch into plan mode is refused, not run', results('switch-browser')[0]?.isError && resultText('switch-browser', 0).includes('计划模式下不能用会改东西的工具'))
   const bad = await rt.rpc('session/permission-mode/set', { sessionId: 'switch', mode: 'yolo' }).then(() => null, (err) => err.message)
   const badPrompt = await rt.rpc('session/prompt', { sessionId: 'bad', contentBlocks: [{ type: 'text', text: 'x' }], permissionMode: 'bogus' }).then(() => null, (err) => err.message)
   s.check('unknown modes are refused', /Unknown permission mode/.test(bad || '') && /Unknown permission mode/.test(badPrompt || ''))

@@ -28,5 +28,14 @@
     - 子代理越权：子代理不跟父会话的模式，或父会话中途切了模式，子代理还按旧的。
     - 中途切换：回合进行中 `session/permission-mode/set` 没在下一次工具调用时生效；非法模式被接受；给本进程没加载的会话切模式时凭空造出一个会话。
     - 双重确认：「确认每一步」下越出工作区的写入、要提权的命令弹两次卡。
+    - 浏览器越权：计划、只读模式下仍提供 `browser_click`／`browser_type`／`browser_press`，或回合中切进计划模式后它们照样执行；只读的 `browser_open` 等反倒被拿掉。
+    - 没有沙盒的平台（Linux、Windows）上只读命令判错（[`readonly-commands.test.mjs`](./readonly-commands.test.mjs) 单独核对这一判断）。放行的命令必须一个字节都写不了，下面任何一种都要照问：
+      - 重定向写文件：`>`、`>>`、`2>`、`&>`、`>|`；PowerShell 的 `>`、`*>`。
+      - 藏在别处的命令：`$(…)`、反引号、`<(…)`／`>(…)`；PowerShell 的 `$(…)`、`{ … }` 脚本块、`&` 调用符。
+      - 读命令后面接写命令：`;`、`&&`、`||`、`|`、后台 `&`、换行；任何一段不在白名单就整条照问。
+      - 白名单命令带写参数或会跑别的程序：`find -exec/-execdir/-ok/-okdir/-delete/-fprint/-fprint0/-fprintf/-fls`、`sort -o/--output/--compress-program`、`rg --pre`、`tree -o`。
+      - 绕开白名单的写法：带路径的程序（`./ls`、`/bin/rm`）、前置变量赋值（`X=1 cmd`）、大小写变体（只有 PowerShell 不分大小写）。
+      - 会按仓库配置跑外部程序的命令（`git` 的 fsmonitor、textconv、外部 diff）不算只读。
+      - 反过来，`ls`、`cat`、`grep -r`、`rg`、`find -name`、`wc`、`head` 及只由它们组成的管道不该再问；PowerShell 的 `Get-ChildItem`、`Get-Content`、`Select-String` 同理。
 
 12–18 的端到端验证：`node e2e/subagents.test.mjs`、`node e2e/web.test.mjs`；假模型、假搜索及宿主回连服务驱动真实 Index 子进程，保留可复查的 JSON 通知和断言报告。
