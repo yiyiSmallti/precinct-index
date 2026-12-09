@@ -12,6 +12,13 @@
 //   the progress cannot be followed (no index/total on the events);
 //   after the run the context is still over budget, or a restart runs it again;
 //   a kill midway starts over from the first day (or loses the count).
+//   a run cut short with one day left, or no longer over budget, never
+//   finishes (an ordinary budget checkpoint instead);
+//   messages a checkpoint kept pinned are summarized or dropped;
+//   a forget during the run leaves the other half of a call/result unit that
+//   crosses midnight in the next day's summary request;
+//   an overflow during the run cannot shorten the latest step's tool result
+//   and ends the turn with an error.
 // Each case appends its evidence to e2e/report/backfill.md.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -216,4 +223,111 @@ test('整理到一半被杀：重启后接着整理，不从头来，总天数�
   f.check('已整理过的天不再发给写摘要的模型', !resent.some(r => doneDays.some(day => r.systemPrompt.includes(`这一段是 ${day}`))), `重启后写摘要 ${resent.length} 次`)
   f.check('杀掉时那一天只留下孤立的 compaction/start（没有半个检查点），重启后重新整理', starts.length - f.firstRun().length <= 1 && after[0]?.data.backfill.day === starts.findLast(e => e.data.backfill.index === k + 1)?.data.backfill.day)
   await again.call('shutdown')
+})
+
+// A small log written event by event: day(d) is the calendar day d days ago.
+function builder (file) {
+  const now = new Date()
+  const day = d => new Date(now.getFullYear(), now.getMonth(), now.getDate() - d, 9, 0)
+  const events = []
+  let seq = 0
+  let turn = 0
+  const push = (type, time, data) => { events.push({ type, seq: ++seq, time: time.toISOString(), data }); return seq }
+  const at = (d, h, m = 0) => new Date(day(d).getFullYear(), day(d).getMonth(), day(d).getDate(), h, m)
+  const exchange = (d, h, text, answer = '好的。') => {
+    turn++
+    const s = push('user/message', at(d, h), { id: `u-${seq + 1}`, role: 'user', content: [{ type: 'text', text }], source: { kind: 'user' } })
+    push('assistant/message', at(d, h, 1), { turn, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: answer }] }, usage: { inputTokens: 900, outputTokens: 20 } })
+    push('turn/end', at(d, h, 1), { reason: { kind: 'completed' } })
+    return s
+  }
+  const save = () => {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, events.map(e => JSON.stringify(e)).join('\n') + '\n')
+  }
+  return { day: d => localDay(day(d)), at, push, exchange, save, seq: () => seq, nextTurn: () => ++turn }
+}
+
+test('上次整理到 8/9 天被打断、剩下的已不超预算：接着把第 9 天整理完；检查点钉住的消息一直原样留着', { timeout: 60000 }, async t => {
+  const f = fixture(t, '接着整理只剩一天的首次整理，钉住的消息不丢')
+  const b = builder(f.log)
+  b.push('session/title', b.at(3, 8), { title: '主会话' })
+  const pinnedSeq = b.exchange(3, 9, 'PINNED-REQ 每周一早上提醒我交周报', '记下了。')
+  b.exchange(3, 10, `${topic(97, 1)} 小事`)
+  b.exchange(2, 10, `${topic(98, 1)} 小事`)
+  const throughSeq = b.seq()
+  const summary = `## 在办\n- 无\n## 已定\n- 无\n## 经过\n### ${b.day(2).slice(5)}\n- 聊了 ${topic(98, 1)}\n### ${b.day(3).slice(5)}\n- 聊了 ${topic(97, 1)}\n## 去哪找原文\n- history_search`
+  b.push('context/checkpoint', b.at(2, 23), { version: 1, compactionId: 'cp-8', throughSeq, keepFromSeq: throughSeq + 2, summary, pinned: [pinnedSeq], slimmed: [], reason: 'first-run', style: 'assistant', backfill: { day: b.day(2), done: 8, total: 9 } })
+  for (let i = 1; i <= 3; i++) b.exchange(1, 9 + i, `${topic(99, i)} ` + '帮我看看这份周报的数字对不对，'.repeat(80), `看过了 ${topic(99, i)}，` + '数字大体没问题，'.repeat(400))
+  b.save()
+  const estimate = Math.ceil(Buffer.byteLength(readFileSync(f.log)) / 3)
+  f.check('日志里最后一个检查点是首次整理的第 8 / 9 天，剩下的原文已不超预算', estimate < BUDGET.budgetTokens, `约 ${estimate} token`)
+
+  const rpc = await f.start({ steps: [{ text: '在的' }], summaries: 'days' })
+  assert.equal(await f.turn(rpc, 'HELLO-1'), 'completed')
+  await f.until(() => f.firstRun().some(e => e.data.backfill.done === 9))
+  const last = f.firstRun().at(-1)
+  const starts = jsonLines(f.log).filter(e => e.type === 'compaction/start')
+  f.check('接着整理最后一天：一个 first-run 检查点，第 9 / 9 天、是剩下的那一天', last.data.backfill.done === 9 && last.data.backfill.total === 9 && last.data.backfill.day === b.day(1) &&
+    starts.length === 1 && starts[0].data.reason === 'first-run' && starts[0].data.backfill.index === 9, `${last.data.backfill.day} ${last.data.backfill.done}/${last.data.backfill.total}`)
+  f.check('没写普通的 budget 检查点', !jsonLines(f.log).some(e => e.type === 'context/checkpoint' && e.data.reason !== 'first-run'))
+  f.check('那一天的摘要有它的「### MM-DD」一节', last.data.summary.includes(`### ${b.day(1).slice(5)}\n- 聊了 ${topic(99, 1)}`))
+  const summaryReqs = jsonLines(f.trace).filter(isSummaryReq)
+  f.check('钉住的消息原样发给对话模型，不发给写摘要的模型', JSON.stringify(f.lastMain().messages).includes('PINNED-REQ') && !summaryReqs.some(r => JSON.stringify(r.messages).includes('PINNED-REQ')))
+  f.check('新检查点仍钉着它', last.data.pinned.includes(pinnedSeq), `pinned ${JSON.stringify(last.data.pinned)}`)
+  rpc.child.kill('SIGKILL')
+  await rpc.exited
+
+  const again = await f.start({ steps: [{ text: '在的' }], summaries: 'days' })
+  assert.equal(await f.turn(again, 'HELLO-2'), 'completed')
+  f.check('重启后钉住的消息还在请求里，不再整理', JSON.stringify(f.lastMain().messages).includes('PINNED-REQ') &&
+    jsonLines(f.log).filter(e => e.type === 'compaction/start').length === 1)
+  await again.call('shutdown')
+})
+
+test('整理期间忘掉一天：跨午夜的调用和结果整个不发；超窗时最新一步的长工具结果被缩短后重试', { timeout: 60000 }, async t => {
+  const f = fixture(t, '整理期间忘掉一天、整理期间超窗')
+  const b = builder(f.log)
+  b.push('session/title', b.at(6, 8), { title: '主会话' })
+  for (let d = 6; d >= 1; d--) {
+    for (let i = 1; i <= 3; i++) b.exchange(d, 9 + i, `${topic(d, i)} ` + '帮我看看这份周报的数字对不对，'.repeat(150), `看过了 ${topic(d, i)}，` + '数字大体没问题，'.repeat(300))
+    if (d === 4) {
+      // A call just before midnight, its result just after: one unit over two days.
+      b.exchange(d, 23, 'CROSS-ASK 帮我读一下合同')
+      const turn = b.nextTurn()
+      b.push('user/message', b.at(d, 23, 50), { id: 'u-cross', role: 'user', content: [{ type: 'text', text: 'CROSS-ASK2 再读一遍' }], source: { kind: 'user' } })
+      b.push('assistant/message', b.at(d, 23, 59), { turn, step: 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c-cross', name: 'read', arguments: '{"file_path":"contract.md"}' }] }, usage: { inputTokens: 900, outputTokens: 20 } })
+      b.push('tool/result', b.at(d - 1, 0, 1), { message: { role: 'tool', toolCallId: 'c-cross', toolName: 'read', isError: false, content: [{ type: 'text', text: 'CROSS-RESULT 合同原文' }] } })
+      b.push('assistant/message', b.at(d - 1, 0, 2), { turn, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '读完了。' }] }, usage: { inputTokens: 900, outputTokens: 20 } })
+      b.push('turn/end', b.at(d - 1, 0, 2), { reason: { kind: 'completed' } })
+    }
+  }
+  b.save()
+  const big = f.file('big.txt')
+  writeFileSync(big, Array.from({ length: 800 }, (_, i) => `BIG-LINE-${i} ` + 'x'.repeat(70)).join('\n'))
+  const forgotten = b.day(4)
+  const overflow = { error: "This model's maximum context length is 2048 tokens. However, your messages resulted in 3100 tokens." }
+  const rpc = await f.start({ steps: [{ text: '在的' }, { calls: [{ name: 'read', id: 'call-big', args: { file_path: big } }] }, overflow, { text: 'answered after retry' }], summaries: 'days', summaryDelayMs: 1000 })
+  assert.equal(await f.turn(rpc, 'HELLO-1'), 'completed')
+  assert.equal(await f.turn(rpc, `/forget ${forgotten}`), 'completed')
+  const atForget = f.firstRun().map(e => e.data.backfill.day)
+  f.check(`忘掉 ${forgotten} 时整理还没到那一天`, !atForget.includes(forgotten) && !atForget.includes(b.day(3)), `已整理 ${atForget.length} 天`)
+
+  const kind = await f.turn(rpc, 'READ-BIG 读一下 big.txt')
+  const during = f.firstRun().length
+  const main = jsonLines(f.trace).filter(r => !isSummaryReq(r))
+  const [failed, retried] = main.slice(-2)
+  const resultOf = r => JSON.stringify(r.messages.filter(m => m.role === 'toolResult'))
+  f.check('整理期间超窗：回合照常完成，没有错误的 turn/end', kind === 'completed' && !jsonLines(f.log).some(e => e.type === 'turn/end' && e.data.reason.kind === 'error'), `回答时已整理 ${during} 天`)
+  f.check('重试的请求里，最新一步的长工具结果被缩短', resultOf(failed).includes('BIG-LINE-400') && !resultOf(retried).includes('BIG-LINE-400') && resultOf(retried).length < resultOf(failed).length / 4,
+    `${resultOf(failed).length} → ${resultOf(retried).length} 字节`)
+
+  await f.until(() => f.firstRun().some(e => e.data.backfill.done === e.data.backfill.total))
+  const n = f.firstRun().at(-1).data.backfill.total
+  f.check('超窗发生在整理期间', during < n, `${during} / ${n}`)
+  const summaryReqs = jsonLines(f.trace).filter(isSummaryReq)
+  const sent = JSON.stringify(summaryReqs.map(r => r.messages))
+  f.check('跨午夜的调用和它第二天的结果都没发给写摘要的模型', !sent.includes('CROSS-RESULT') && !sent.includes('CROSS-ASK') && !sent.includes(`TOPIC-d${pad(4)}-`))
+  f.check('第二天其余的对话照常整理', summaryReqs.some(r => r.systemPrompt.includes(`这一段是 ${b.day(3)}`) && JSON.stringify(r.messages).includes(topic(3, 1))))
+  await rpc.call('shutdown')
 })
