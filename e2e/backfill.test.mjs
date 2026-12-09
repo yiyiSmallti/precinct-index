@@ -23,6 +23,9 @@
 //   the day before, in the summary;
 //   messages a turn trimmed during the run are gone for good once it ends;
 //   the same message sent twice at once is taken twice.
+//   after a restart between a call's day and its result's day, forgetting
+//   the call's day still sends the result to the summary model;
+//   automatic compaction switched off still starts a first run.
 // Each case appends its evidence to e2e/report/backfill.md.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -99,10 +102,10 @@ function fixture (t, name) {
     assert.ok(ok, `${label}${detail ? `: ${detail}` : ''}`)
   }
   let runs = 0
-  const start = async (script) => {
+  const start = async (script, env = {}) => {
     const scriptFile = file(`script-${++runs}.json`)
     writeFileSync(scriptFile, JSON.stringify(script))
-    const rpc = indexProcess(t, home, { MODEL_SCRIPT: scriptFile, MODEL_TRACE: trace })
+    const rpc = indexProcess(t, home, { MODEL_SCRIPT: scriptFile, MODEL_TRACE: trace, ...env })
     await rpc.call('initialize', { provider: 'parent', model: 'main' })
     return rpc
   }
@@ -390,4 +393,61 @@ test('整理期间忘掉调用结果所在的一天：前一天已整理进摘�
   const kept = later.some(r => JSON.stringify(r.messages).includes(topic(1, 3)))
   f.check('超窗时截掉的保留区消息，整理完放回上下文：之后的摘要或请求里有它', kept && JSON.stringify(f.lastMain().messages).includes('READ-BIG'))
   await rpc.call('shutdown')
+})
+
+// The 6-day log of the previous case: a call at 23:59 four days ago, its
+// result at 00:01 three days ago.
+function crossLog (f) {
+  const b = builder(f.log)
+  b.push('session/title', b.at(6, 8), { title: '主会话' })
+  for (let d = 6; d >= 1; d--) {
+    for (let i = 1; i <= 3; i++) b.exchange(d, 9 + i, `${topic(d, i)} ` + '帮我看看这份周报的数字对不对，'.repeat(150), `看过了 ${topic(d, i)}，` + '数字大体没问题，'.repeat(300))
+    if (d === 4) {
+      const turn = b.nextTurn()
+      b.push('user/message', b.at(d, 23, 50), { id: 'u-cross', role: 'user', content: [{ type: 'text', text: 'CROSS-ASK 读一下合同' }], source: { kind: 'user' } })
+      b.push('assistant/message', b.at(d, 23, 59), { turn, step: 1, message: { role: 'assistant', content: [{ type: 'tool-call', id: 'c-cross', name: 'read', arguments: '{"file_path":"TOPIC-secret.md"}' }] }, usage: { inputTokens: 900, outputTokens: 20 } })
+      b.push('tool/result', b.at(d - 1, 0, 1), { message: { role: 'tool', toolCallId: 'c-cross', toolName: 'read', isError: false, content: [{ type: 'text', text: 'CROSS-RESULT 合同原文' }] } })
+      b.push('assistant/message', b.at(d - 1, 0, 2), { turn, step: 2, message: { role: 'assistant', content: [{ type: 'text', text: '读完了。' }] }, usage: { inputTokens: 900, outputTokens: 20 } })
+      b.push('turn/end', b.at(d - 1, 0, 2), { reason: { kind: 'completed' } })
+    }
+  }
+  b.save()
+  return b
+}
+
+test('调用那天整理完、进程重启后再忘掉它：第二天的结果也不发；关掉自动压缩时不整理', { timeout: 60000 }, async t => {
+  const f = fixture(t, '跨重启忘掉调用那天、关掉自动压缩')
+  const b = crossLog(f)
+  const gate = f.file('gate')
+  const script = { steps: [{ text: '在的' }], summaries: 'days', summaryDelayMs: 50, summaryGate: { day: b.day(3), file: gate } }
+  const rpc = await f.start(script)
+  assert.equal(await f.turn(rpc, 'HELLO-1'), 'completed')
+  await f.until(() => f.firstRun().some(e => e.data.backfill.day === b.day(4)))
+  rpc.child.kill('SIGKILL')
+  await rpc.exited
+  const cp = f.firstRun().at(-1)
+  const keep = jsonLines(f.log).find(e => e.seq === cp.data.keepFromSeq)
+  f.check('杀掉时最后一个检查点是调用那天，恢复从第二天的那条结果开始', cp.data.backfill.day === b.day(4) && keep?.type === 'tool/result', `keepFromSeq ${cp.data.keepFromSeq} 是 ${keep?.type}`)
+
+  const again = await f.start({ ...script, steps: [{ text: '在的' }, { text: '在的' }] })
+  assert.equal(await f.turn(again, 'HELLO-2'), 'completed')
+  const sent = jsonLines(f.trace).length
+  assert.equal(await f.turn(again, `/forget ${b.day(4)}`), 'completed')
+  const mark = jsonLines(f.log).find(e => e.type === 'context/forget')
+  f.check('遗忘标记记下第二天那条结果', mark?.data.reach?.days?.includes(b.day(3)) && mark.data.reach.toSeq >= cp.data.keepFromSeq, JSON.stringify(mark?.data.reach))
+  writeFileSync(gate, '')
+  await f.until(() => f.firstRun().some(e => e.data.backfill.done === e.data.backfill.total))
+  assert.equal(await f.turn(again, 'AFTER'), 'completed')
+  const later = jsonLines(f.trace).slice(sent)
+  f.check('之后写摘要的请求和对话请求里都没有那条结果', later.length > 0 && !later.some(r => JSON.stringify(r.messages).includes('CROSS-RESULT')), `${later.length} 个请求`)
+  await again.call('shutdown')
+
+  const g = fixture(t, '关掉自动压缩')
+  crossLog(g)
+  const off = await g.start({ steps: [{ text: '在的' }], summaries: 'days' }, { ALCOVE_COMPACTION: JSON.stringify({ auto: false }) })
+  await off.call('session/prompt', { sessionId, contentBlocks: [{ type: 'text', text: 'HELLO' }], agent: { systemPrompt: 'Index test', tools: ['read'], compaction: { style: 'assistant', always: false, ...BUDGET } } })
+  await off.call('session/wait', { sessionId })
+  await delay(300)
+  g.check('agent 写 always: false、ALCOVE_COMPACTION 关掉 auto：不开始首次整理，也不调写摘要的模型', !g.firstRun().length && !jsonLines(g.trace).some(isSummaryReq))
+  await off.call('shutdown')
 })

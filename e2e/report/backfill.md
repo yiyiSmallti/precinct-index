@@ -50,8 +50,18 @@
 
 - PASS 同一条消息两次同时送到：只记一次、只答一次（[{"messageId":"dup-1","running":true},{"messageId":"dup-1","duplicate":true,"running":true}]）
 - PASS 调用那天已整理进摘要，摘要里有那次调用的参数
-- PASS 遗忘标记记下跨午夜那次调用所在的前一天（{"fromSeq":30,"days":["2026-12-04"]}）
+- PASS 遗忘标记记下跨午夜那次调用所在的前一天（{"fromSeq":30,"toSeq":41,"days":["2026-12-04"]}）
 - PASS 忘掉结果那天时，摘要被重写，那次调用的参数不在了
 - PASS 整理期间超窗，回合照常完成
 - PASS 遗忘之后的检查点都没有那次调用的参数（4 个）
 - PASS 超窗时截掉的保留区消息，整理完放回上下文：之后的摘要或请求里有它
+
+## 跨重启忘掉调用那天、关掉自动压缩
+
+- PASS 杀掉时最后一个检查点是调用那天，恢复从第二天的那条结果开始（keepFromSeq 31 是 tool/result）
+- PASS 遗忘标记记下第二天那条结果（{"fromSeq":20,"toSeq":31,"days":["2026-12-05"]}）
+- PASS 之后写摘要的请求和对话请求里都没有那条结果（5 个请求）
+
+## 关掉自动压缩
+
+- PASS agent 写 always: false、ALCOVE_COMPACTION 关掉 auto：不开始首次整理，也不调写摘要的模型
