@@ -7,7 +7,11 @@
 //   a context-overflow error ends the turn instead of compacting and retrying;
 //   a model capped far below its window (ALCOVE_COMPACTION scaled by cap /
 //   window) keeps nearly the whole budget verbatim, so it compacts every turn
-//   and /compact does nothing.
+//   and /compact does nothing;
+//   real usage runs far above the bytes/3 estimate (screenshots, resent
+//   reasoning), so a long turn "still fits" by estimate, compaction silently
+//   does nothing and the turn ends `completed` with an empty answer at the window;
+//   a reasoning-only step cut at the length limit is taken as the answer.
 // Each case appends its evidence to e2e/report/compaction.md.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -430,5 +434,62 @@ test('复审：上一版摘要比写摘要的模型窗口还大时，分段并�
   f.check('每个写摘要的请求都在 2000 token 窗口内', requests.every(r => size(r) < 2000), requests.map(size).join('、'))
   f.check('上一版摘要的内容分段进了请求', requests.some(r => r.messages.map(textOf).join('').includes('[之前的摘要 1/')) && requests.some(r => r.messages.map(textOf).join('').includes('事项 39')))
   f.check('压缩写成', jsonLines(f.log).findLast(e => e.type === 'compaction/end')?.data.outcome === 'summarized')
+  await rpc.call('shutdown')
+})
+
+// ⑦–⑨: a workspace task (no agent.compaction) under ALCOVE_COMPACTION, with a
+// model whose real usage is usageScale × the estimate and which, like
+// DeepSeek at its window, answers with reasoning only cut at the length limit.
+const realWindow = 24000
+const realBudget = 0.8 * realWindow
+const readStep = (i, file = 'shot.txt') => ({ calls: [{ name: 'read', id: `call-${i}`, args: { file_path: file } }] })
+const realStart = (f, script) => f.start({ usageScale: 2.5, ...script }, String(realWindow), { ALCOVE_COMPACTION: JSON.stringify({ auto: true, thresholdRatio: 0.8, retainRatio: 0.16 }) })
+// Under SLIM_LIMIT: like a screenshot, slimming cannot shrink it.
+const shot = (f) => writeFileSync(f.file('shot.txt'), 'SHOT ' + 'q'.repeat(3000))
+
+test('⑦ 真实用量远高于估算的长回合：超预算后写摘要压缩，回合接着做完', { timeout: 60000 }, async t => {
+  const f = fixture(t, '⑦ 真实用量是估算的 2.5 倍，一个回合 20 步')
+  shot(f)
+  const rpc = await realStart(f, { steps: [...Array.from({ length: 20 }, (_, i) => readStep(i + 1)), { text: 'all shots read' }] })
+  const kind = await f.turn(rpc, 'READ the shot twenty times', null)
+  const events = jsonLines(f.log)
+  const usage = events.filter(e => e.type === 'assistant/message').map(e => e.data.usage.inputTokens)
+  t.diagnostic(`各步真实用量 ${usage.join(',')}；预算 ${realBudget}，窗口 ${realWindow}`)
+  const ends = events.filter(e => e.type === 'compaction/end')
+  f.check('回合中真实用量超预算后写了摘要（compaction/end summarized）', ends.some(e => e.data.outcome === 'summarized' && e.data.turn === 1), ends.map(e => e.data.outcome).join('、'))
+  f.check('每次 compaction/start 都有对应的 compaction/end', events.filter(e => e.type === 'compaction/start').length === ends.length)
+  f.check('没有一步顶到窗口（没有只有推理、被截断的一步）', usage.every(n => n < realWindow) && !events.some(e => e.type === 'assistant/message' && e.data.usage.outputTokens === 1), `最大 ${Math.max(...usage)}`)
+  const firstOver = usage.findIndex(n => n > realBudget)
+  f.check('超预算最多一步就被压回预算内', firstOver < 0 || usage.slice(firstOver + 1).every(n => n <= realBudget) || usage[firstOver + 1] <= realBudget, `超预算的步 ${usage.map((n, i) => n > realBudget ? i + 1 : 0).filter(Boolean).join('、') || '无'}`)
+  f.check('回合照常完成，最后回答送达', kind === 'completed' && events.findLast(e => e.type === 'assistant/message').data.message.content[0].text === 'all shots read' &&
+    events.filter(e => e.type === 'assistant/message').length === 21)
+  await rpc.call('shutdown')
+})
+
+test('⑧ 超预算时模型只出推理就被截断：强制写摘要后重试，回合完成', { timeout: 30000 }, async t => {
+  const f = fixture(t, '⑧ 截断且没有回答空间')
+  shot(f)
+  const rpc = await realStart(f, { steps: [readStep(1), readStep(2), readStep(3), { starve: true, input: 23990 }, { text: 'answered after compaction' }] })
+  const kind = await f.turn(rpc, 'READ three shots', null)
+  const events = jsonLines(f.log)
+  const start = events.find(e => e.type === 'compaction/start')
+  f.check('截断的那一步之后强制压缩（reason overflow），写的是摘要', start?.data.reason === 'overflow' &&
+    events.some(e => e.type === 'compaction/end' && e.data.compactionId === start.data.compactionId && e.data.outcome === 'summarized'))
+  const retried = jsonLines(f.trace).filter(r => !isSummaryReq(r)).at(-1)
+  f.check('重试的请求以摘要开头', proj(retried.messages)[0].startsWith(`user:${SUMMARY_HEADER}`))
+  f.check('回合完成，回答送达', kind === 'completed' && events.findLast(e => e.type === 'assistant/message').data.message.content[0].text === 'answered after compaction')
+  await rpc.call('shutdown')
+})
+
+test('⑨ 压缩后仍没有回答空间、或截断后始终没有回答：回合以错误结束并说明原因', { timeout: 30000 }, async t => {
+  const f = fixture(t, '⑨ 截断后仍无回答')
+  shot(f)
+  const rpc = await realStart(f, { steps: [readStep(1), readStep(2), readStep(3), { starve: true, input: 23990 }, { starve: true, input: 23990 }, { starve: true, input: 100 }, { starve: true, input: 100 }, { starve: true, input: 100 }] })
+  const kind = await f.turn(rpc, 'READ three shots', null)
+  let end = jsonLines(f.log).findLast(e => e.type === 'turn/end')
+  f.check('压缩一次后仍被截断：turn/end 是 error，说明上下文满了', kind === 'error' && /上下文满了/.test(end.data.reason.message), end.data.reason.message)
+  const kind2 = await f.turn(rpc, 'try again', null)
+  end = jsonLines(f.log).findLast(e => e.type === 'turn/end')
+  f.check('预算内连续被截断、续写两次仍没有回答：turn/end 是 error，不当成空回答完成', kind2 === 'error' && /长度上限/.test(end.data.reason.message), end.data.reason.message)
   await rpc.call('shutdown')
 })

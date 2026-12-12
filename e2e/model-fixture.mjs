@@ -40,8 +40,21 @@ function daySummary (systemPrompt, request, bad) {
     '## 去哪找原文', '- history_search'].join('\n')
 }
 
-// MODEL_SCRIPT steps: {calls?: [name | {name, args, id}], text?, error?, gate?}.
-// A step with `error` fails that request; `gate` holds it until the file exists.
+// realInput is the context as a provider counts it: `usageScale` times the
+// bytes/3 estimate, the way screenshots and resent reasoning make real usage
+// run 2-3x above Index's estimate.
+const realInput = (systemPrompt, messages, scale) => Math.ceil(Buffer.byteLength(systemPrompt + JSON.stringify(messages.map(m =>
+  typeof m.content === 'string' ? m.content : m.content.map(b => b.text ?? b.thinking ?? JSON.stringify(b.arguments ?? {}))))) / 3 * scale)
+
+// A step the model could not answer in: reasoning only, cut at the length limit.
+const starved = input => ({ message: { role: 'assistant', content: [{ type: 'thinking', thinking: '…' }], stopReason: 'length', usage: { input, output: 1 } } })
+
+// MODEL_SCRIPT steps: {calls?: [name | {name, args, id}], text?, error?, gate?, starve?}.
+// A step with `error` fails that request; `gate` holds it until the file exists;
+// `starve` answers with reasoning only, cut at the length limit (usage.input
+// `input` if given).
+// With `usageScale`, main steps report usage.input (realInput) and, once it
+// reaches FIXTURE_CONTEXT_WINDOW, starve the way DeepSeek does at its window.
 export async function createLlmRegistry () {
   if (process.env.MODEL_SCRIPT) {
     const script = JSON.parse(readFileSync(process.env.MODEL_SCRIPT, 'utf8'))
@@ -70,12 +83,14 @@ export async function createLlmRegistry () {
         if (!step) throw new Error('Unexpected model request')
         while (step.gate && !existsSync(step.gate)) await delay(10, undefined, { signal })
         if (step.error) throw new Error(step.error)
+        const input = script.usageScale ? realInput(systemPrompt, messages, script.usageScale) : 0
+        if (step.starve || (input && input >= resolveModel().contextWindow)) return starved(step.input ?? input)
         const content = step.calls?.map(c => typeof c === 'string'
           ? { type: 'toolCall', id: 'call-' + c, name: c, arguments: { value: 'fixture' } }
           : { type: 'toolCall', id: c.id || 'call-' + c.name, name: c.name, arguments: c.args ?? {} }) ||
           [{ type: 'text', text: step.text ?? 'done' }]
         if (step.text) onDelta?.({ type: 'text-delta', index: 0, text: step.text })
-        return { message: { role: 'assistant', content, stopReason: step.calls ? 'toolUse' : 'stop' } }
+        return { message: { role: 'assistant', content, stopReason: step.calls ? 'toolUse' : 'stop', ...(input ? { usage: { input, output: 10 } } : {}) } }
       }
     }
   }
