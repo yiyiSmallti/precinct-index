@@ -1,6 +1,6 @@
 # ADR 0010 I2 · 主会话压缩端到端验收
 
-`node --test e2e/compaction.test.mjs` · darwin/arm64 · node v24.22.1 · 2026-12-09
+`node --test e2e/compaction.test.mjs` · darwin/arm64 · node v24.22.1 · 2026-12-12
 
 假模型（`e2e/model-fixture.mjs`，写摘要的请求单独排队）、小预算（`agent.compaction`，⑥ 用 Alcove 按上限折算的 `ALCOVE_COMPACTION`）；运行时、RPC、工具和会话日志都是真的。
 
@@ -111,3 +111,22 @@
 - PASS 每个写摘要的请求都在 2000 token 窗口内（769、802、803、1047、1140）
 - PASS 上一版摘要的内容分段进了请求
 - PASS 压缩写成
+
+## ⑦ 真实用量是估算的 2.5 倍，一个回合 20 步
+
+- PASS 回合中真实用量超预算后写了摘要（compaction/end summarized）（summarized、summarized）
+- PASS 每次 compaction/start 都有对应的 compaction/end
+- PASS 没有一步顶到窗口（没有只有推理、被截断的一步）（最大 17750）
+- PASS 超预算最多一步就被压回预算内（超预算的步 无）
+- PASS 回合照常完成，最后回答送达
+
+## ⑧ 截断且没有回答空间
+
+- PASS 截断的那一步之后强制压缩（reason overflow），写的是摘要
+- PASS 重试的请求以摘要开头
+- PASS 回合完成，回答送达
+
+## ⑨ 截断后仍无回答
+
+- PASS 压缩一次后仍被截断：turn/end 是 error，说明上下文满了（上下文满了：输入约 23990 token，超过预算 19200，整理上下文后模型仍没有空间回答，这一回合先停在这里。再发一条消息会从整理后的上下文接着做。）
+- PASS 预算内连续被截断、续写两次仍没有回答：turn/end 是 error，不当成空回答完成（模型的输出到了长度上限，还没有给出回答（输入约 100 token），这一回合先停在这里。再发一条消息会接着做。）
