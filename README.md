@@ -87,7 +87,7 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 
 设置 `ALCOVE_MCP_CONFIG=/absolute/path/mcp.json` 接入插件 MCP stdio 服务器（ADR 0009 第 3 期）。文件格式为 `{"mcpServers":{"<key>":{"command":"/absolute/path/node","args":["/plugin/server.mjs"],"cwd":"/workspace","env":{...}}}}`。启动时读取一次并从 `process.env` 删除该变量，配置变更需要重启 Index。服务器在首个主会话使用时启动，在 Index 进程内共享；单个服务器启动或初始化失败只记录 stderr，其它工具照常使用。服务器继承 Index 环境中除 `*_API_KEY`、`ALCOVE_CUSTOM_*` 外的变量，再合并配置中的 `env`，包括宿主通道和工作区信息。
 
-每次 `tools/call` 的 `params._meta["alcove/sessionId"]` 携带发起调用的会话 ID，插件可用它关联自己的会话。
+每次 `tools/call` 的 `params._meta["alcove/sessionId"]` 携带发起调用的会话 ID，插件可用它关联自己的会话。服务器在初始化响应中声明 `capabilities.experimental["alcove/turnEnded"] = {}` 后，Index 会在每个实际调用该服务的回合结束时发送 `notifications/alcove/turnEnded`，参数为 `sessionId` 和 `reason`（`completed`、`aborted` 或 `error`），便于释放该会话的临时授权。
 
 MCP 使用换行分隔 JSON-RPC 2.0，协议版本 `2025-06-18`。工具默认使用原名，冲突时使用 `<key>__<tool>`（最多 64 字符；截断后仍冲突则加数字后缀）。支持分页和 `notifications/tools/list_changed`，下一次模型调用前刷新。`ALCOVE_READ_ONLY=1` 时只暴露 `annotations.readOnlyHint === true` 的工具；子代理不暴露插件工具。文本、图片和 `isError` 会进入模型工具结果及持久日志。会话取消会通知服务器并中止 sampling；shutdown、stdin EOF、SIGTERM/SIGINT 会清理服务器进程树。
 

@@ -49,7 +49,7 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
   if (msg.method === 'initialize') {
     if (process.argv.includes('--crash')) process.exit(3)
     if (process.argv.includes('--hang')) return
-    reply(msg.id, { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'fixture', version: '1' } })
+    reply(msg.id, { protocolVersion: '2025-06-18', capabilities: { tools: { listChanged: true }, experimental: process.env.MCP_LABEL === 'alpha' ? { 'alcove/turnEnded': {} } : {} }, serverInfo: { name: 'fixture', version: '1' } })
   } else if (msg.method === 'notifications/initialized') {
     const result = await sampling('unsolicited')
     log({ kind: 'unsolicited', response: result })

@@ -89,6 +89,11 @@ try {
   // Prove the file is consumed at startup, not first tool use or each turn.
   writeConfig({ mcpServers: {} })
   await prompt('roundtrip')
+  const ended = () => frames('notifications/alcove/turnEnded')
+  await until(() => ended().length > 0, 'MCP turn cleanup')
+  s.check('only opted-in active servers receive the completed session id', ended().length === 1 &&
+    ended()[0].server === 'alpha' && ended()[0].frame.params.sessionId === 'roundtrip' &&
+    ended()[0].frame.params.reason === 'completed')
   const first = seen.get('roundtrip')[0]
   const tool = first.tools.find((t) => t.function.name === 'inspect').function
   s.check('original names and complete JSON schemas reach model, including paginated tools', tool.parameters.properties.value.type === 'string' && tool.parameters.required.includes('value') && names(first).includes('sampleSlow') && frames('tools/list').some((t) => t.frame.params.cursor === 'page-2'))
@@ -138,6 +143,8 @@ try {
   await bridge.cancel('slow'); await rt.wait('slow')
   await until(() => frames('notifications/cancelled').length > 0, 'MCP cancellation')
   const slowId = frames('tools/call').find((t) => t.frame.params.name === 'slow').frame.id
+  await until(() => ended().some(t => t.frame.params.sessionId === 'slow' && t.frame.params.reason === 'aborted'), 'MCP aborted turn cleanup')
+  s.check('MCP cleanup does not notify other servers', ended().every(t => t.server === 'alpha'))
   s.check('cancel sends notifications/cancelled for in-flight request and ends turn', frames('notifications/cancelled').some((t) => t.frame.params.requestId === slowId) && rt.frames.some((m) => event(m, 'turn/end', 'slow') && m.params.event.data.reason.kind === 'aborted'))
   await prompt('after-slow')
   s.check('server ignoring cancellation is restarted and serves the next call', traces().filter((t) => t.kind === 'start' && t.server === 'alpha').length === 2 && textOf(results('after-slow')[0].content) === 'inspect\nafter-slow')
