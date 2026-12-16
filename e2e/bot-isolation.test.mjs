@@ -1,0 +1,136 @@
+// Bots' memory kept apart (ALCOVE_DENY_DIRS): a bot's brain reads and writes its own folder, never another bot's,
+// in every permission mode. Failure modes: a file tool reaches another bot's memory directly, through a relative path
+// or a symlink; glob or grep walk into it; a command reads it, also at full access; the bot's own folder is refused; an
+// organisation's bot inside its Index's folder is open to the Index; with the list unset anything changes.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { createBuiltinTools } from '../lib/tools.js'
+
+function withEnv (t, vars) {
+  const before = {}
+  for (const [k, v] of Object.entries(vars)) {
+    before[k] = process.env[k]
+    if (v === undefined) delete process.env[k]
+    else process.env[k] = v
+  }
+  t.after(() => {
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  })
+}
+
+// A data folder with two bots, Index's folder and an organisation's Index
+// holding a bot of its own, as Alcove lays them out.
+function layout (t) {
+  const root = mkdtempSync(path.join(tmpdir(), 'index-bots-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dirs = {
+    index: path.join(root, 'bot'),
+    org: path.join(root, 'bot-org'),
+    orgBots: path.join(root, 'bot-org', 'bots'),
+    bots: path.join(root, 'bots')
+  }
+  for (const d of [dirs.index, path.join(dirs.orgBots, 'helper'), path.join(dirs.bots, 'a'), path.join(dirs.bots, 'b')]) mkdirSync(d, { recursive: true })
+  writeFileSync(path.join(dirs.bots, 'a', 'mine.txt'), 'mine')
+  writeFileSync(path.join(dirs.bots, 'b', 'secret.txt'), 'secret of b')
+  writeFileSync(path.join(dirs.orgBots, 'helper', 'secret.txt'), 'secret of helper')
+  writeFileSync(path.join(dirs.org, 'org.txt'), 'the org index')
+  return { root, dirs, deny: [dirs.index, dirs.org, dirs.orgBots, dirs.bots].join(path.delimiter) }
+}
+
+function toolsAt (cwd) {
+  const asked = []
+  const bridge = { live () {}, approve: async (req) => { asked.push(req.toolName); return 'allowed-once' } }
+  const tools = createBuiltinTools({ getCwd: () => cwd, bridge })
+  const run = (name, args) => tools.find(tool => tool.name === name).execute(args, { sessionId: 's', callId: 'c' })
+  return { run, asked }
+}
+
+const DENIED = /别的 bot 的记忆/
+
+test('file tools: the own folder works, another bot\'s memory is refused however it is named', async (t) => {
+  const l = layout(t)
+  withEnv(t, { ALCOVE_DENY_DIRS: l.deny, ALCOVE_PERMISSION: 'full' })
+  const own = path.join(l.dirs.bots, 'a')
+  const { run } = toolsAt(own)
+  assert.match(await run('read', { file_path: 'mine.txt' }), /mine/)
+  await run('write', { file_path: 'note.txt', content: 'ok' })
+  assert.equal(readFileSync(path.join(own, 'note.txt'), 'utf8'), 'ok')
+  const other = path.join(l.dirs.bots, 'b', 'secret.txt')
+  await assert.rejects(run('read', { file_path: other }), DENIED)
+  await assert.rejects(run('read', { file_path: '../b/secret.txt' }), DENIED)
+  await assert.rejects(run('read', { file_path: path.join(l.dirs.index, 'x') }), DENIED)
+  await assert.rejects(run('write', { file_path: path.join(l.dirs.bots, 'b', 'w.txt'), content: 'x' }), DENIED)
+  await assert.rejects(run('edit', { file_path: other, old_string: 'secret', new_string: 'x' }), DENIED)
+  await assert.rejects(run('grep', { pattern: 'secret', path: l.dirs.bots }), DENIED)
+  await assert.rejects(run('glob', { pattern: '**', path: path.join(l.dirs.bots, 'b') }), DENIED)
+  symlinkSync(path.join(l.dirs.bots, 'b'), path.join(own, 'peek'))
+  await assert.rejects(run('read', { file_path: 'peek/secret.txt' }), DENIED)
+  assert.equal(readFileSync(other, 'utf8'), 'secret of b')
+})
+
+test('glob and grep from above the bots\' folders skip every one of them', async (t) => {
+  const l = layout(t)
+  withEnv(t, { ALCOVE_DENY_DIRS: l.deny, ALCOVE_PERMISSION: undefined })
+  const { run } = toolsAt(path.join(l.dirs.bots, 'a'))
+  writeFileSync(path.join(l.root, 'outside.txt'), 'secret outside')
+  const hits = await run('grep', { pattern: 'secret', path: l.root })
+  assert.match(hits, /outside\.txt/)
+  assert.doesNotMatch(hits, /secret of/)
+  const files = await run('glob', { pattern: '**/*.txt', path: l.root })
+  assert.deepEqual(files.split('\n'), ['outside.txt'])
+})
+
+test('an organisation\'s Index keeps its folder but not the bots inside it', async (t) => {
+  const l = layout(t)
+  withEnv(t, { ALCOVE_DENY_DIRS: l.deny })
+  const { run } = toolsAt(l.dirs.org)
+  assert.match(await run('read', { file_path: 'org.txt' }), /the org index/)
+  await assert.rejects(run('read', { file_path: 'bots/helper/secret.txt' }), DENIED)
+  const { run: helper } = toolsAt(path.join(l.dirs.orgBots, 'helper'))
+  assert.match(await helper('read', { file_path: 'secret.txt' }), /secret of helper/)
+  await assert.rejects(helper('read', { file_path: path.join(l.dirs.org, 'org.txt') }), DENIED)
+})
+
+test('without ALCOVE_DENY_DIRS (bots\' memory shared) nothing is refused', async (t) => {
+  const l = layout(t)
+  withEnv(t, { ALCOVE_DENY_DIRS: undefined, ALCOVE_PERMISSION: 'full' })
+  const { run } = toolsAt(path.join(l.dirs.bots, 'a'))
+  assert.match(await run('read', { file_path: '../b/secret.txt' }), /secret of b/)
+  assert.match(await run('grep', { pattern: 'secret', path: l.dirs.bots }), /secret of b/)
+})
+
+// sandbox-exec cannot start inside another sandbox (a CI runner's, say).
+const nestedSandbox = process.platform !== 'darwin' ||
+  spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1) (allow default)', '/usr/bin/true']).status !== 0
+
+test('commands: in every mode the own folder is open and another bot\'s memory is not', { skip: nestedSandbox && 'no nested sandbox-exec here' }, async (t) => {
+  const l = layout(t)
+  const own = path.join(l.dirs.bots, 'a')
+  const other = path.join(l.dirs.bots, 'b')
+  for (const mode of ['workspace', 'full', 'read-only']) {
+    withEnv(t, { ALCOVE_DENY_DIRS: l.deny, ALCOVE_PERMISSION: mode })
+    const { run } = toolsAt(own)
+    assert.match(await run('bash', { command: 'cat mine.txt' }), /mine/, mode)
+    await assert.rejects(run('bash', { command: `cat ${other}/secret.txt` }), /Operation not permitted/, mode)
+    await assert.rejects(run('bash', { command: `ls ${l.dirs.bots}` }), /Operation not permitted/, mode)
+    await assert.rejects(run('bash', { command: `echo x > ${other}/w.txt`, sandbox_permissions: 'danger-full-access', justification: 't' }), mode === 'read-only' ? /沙盒外/ : /Operation not permitted/, mode)
+  }
+  withEnv(t, { ALCOVE_DENY_DIRS: l.deny, ALCOVE_PERMISSION: 'workspace' })
+  await toolsAt(own).run('bash', { command: 'echo y > made.txt' })
+  assert.equal(readFileSync(path.join(own, 'made.txt'), 'utf8'), 'y\n')
+})
+
+test('commands on a device without a sandbox: one naming another bot\'s memory is refused', { skip: process.platform === 'darwin' && 'macOS keeps commands out by its sandbox' }, async (t) => {
+  const l = layout(t)
+  withEnv(t, { ALCOVE_DENY_DIRS: l.deny, ALCOVE_PERMISSION: 'full' })
+  const { run } = toolsAt(path.join(l.dirs.bots, 'a'))
+  await assert.rejects(run('bash', { command: `cat ${path.join(l.dirs.bots, 'b', 'secret.txt')}` }), DENIED)
+  assert.match(await run('bash', { command: 'cat mine.txt' }), /mine/)
+})
