@@ -34,7 +34,8 @@ try {
   await wait
   s.check('subagent final answer reaches the parent synchronously', sawAnswer && model.requests.length === 3)
   s.check('ALCOVE_DEFAULT_MODEL selects child route and isolated context', childRequest.model === 'child-model' && model.requests[0].model === 'parent-model' && !JSON.stringify(childRequest.messages).includes('parent secret context'))
-  s.check('subagent receives the same tool set', JSON.stringify(childRequest.tools) === JSON.stringify(model.requests[0].tools))
+  const toolNames = (body) => body.tools.map((t) => t.name ?? t.function.name)
+  s.check('subagent receives the same tool set except subagent itself', toolNames(model.requests[0]).includes('subagent') && JSON.stringify(toolNames(childRequest)) === JSON.stringify(toolNames(model.requests[0]).filter((n) => n !== 'subagent')))
   const start = rt.frames.find((m) => m.method === 'subagent.started')
   const finish = rt.frames.find((m) => m.method === 'subagent.finished')
   const result = rt.frames.find((m) => event(m, 'tool/result', 'parent'))
@@ -105,13 +106,42 @@ try {
   await bridge.close()
   bridge = undefined
 
-  // Cancel a parent with a grandchild blocked in a model stream.
+  // A bot limited to read and subagent asks for work that needs a shell. The
+  // model passes it on whenever it can, and calls subagent even when it is
+  // not offered: no grandchild may start, and the parent gets an answer.
+  const shellTask = 'run find in a shell'
+  let botRequest, refused
+  const childRequests = []
+  model = await modelServer((body, res) => {
+    const results = toolResults(body)
+    if (userText(body) === 'make a bot') {
+      botRequest ??= body
+      if (!results.length) call(res, 'subagent', { prompt: shellTask })
+      else answer(res, textOf(results.at(-1).content))
+    } else {
+      childRequests.push(body)
+      if (childRequests.length > 5) answer(res, 'runaway')
+      else if (!results.length) call(res, 'subagent', { prompt: shellTask })
+      else { refused = textOf(results.at(-1).content); answer(res, 'no shell here') }
+    }
+  })
+  rt = await runtime(s, model)
+  await rt.rpc('session/prompt', { sessionId: 'bot', contentBlocks: [{ type: 'text', text: 'make a bot' }], agent: { systemPrompt: 'bot maker', tools: ['read', 'subagent'] } })
+  await rt.wait('bot')
+  const offered = botRequest.tools.map((t) => t.function ?? t).find((t) => t.name === 'subagent').description
+  const childPrompt = JSON.stringify(childRequests[0].messages) + JSON.stringify(childRequests[0].system ?? '')
+  s.check('subagent cannot start another, even by calling the tool it is not offered', rt.frames.filter((m) => m.method === 'subagent.started').length === 1 && childRequests.length === 2 && toolNames(childRequests[0]).join() === 'read' && Boolean(refused))
+  s.check('a limited subagent still answers its parent', rt.frames.some((m) => m.method === 'subagent.finished' && m.params.status === 'ok' && textOf(m.params.lastAssistantMessage) === 'no shell here'))
+  s.check('tool description and child prompt name no tool the subagent lacks', offered.includes('only these tools: read.') && !childPrompt.includes('`bash`') && childPrompt.includes('only the tools offered'))
+  await rt.close()
+  await model.close()
+
+  // Cancel a parent with a child blocked in a model stream.
   let streamClosed = false
   let hanging = false
   bridge = await host(s)
   model = await modelServer((body, res) => {
-    if (userText(body) === 'nested parent') call(res, 'subagent', { prompt: 'nested child' })
-    else if (userText(body) === 'nested child') call(res, 'subagent', { prompt: 'hanging grandchild' })
+    if (userText(body) === 'cancel parent') call(res, 'subagent', { prompt: 'hanging child' })
     else {
       hanging = true
       res.writeHead(200, { 'content-type': 'text/event-stream' })
@@ -120,14 +150,14 @@ try {
     }
   })
   rt = await runtime(s, model, bridge.env)
-  await rt.prompt('cancel', 'nested parent')
-  await until(() => hanging, 'grandchild stream')
+  await rt.prompt('cancel', 'cancel parent')
+  await until(() => hanging, 'child stream')
   const cancelled = await bridge.cancel('cancel')
   await rt.wait('cancel')
   await until(() => streamClosed, 'aborted HTTP stream')
   const starts = rt.frames.filter((m) => m.method === 'subagent.started')
   const finishes = rt.frames.filter((m) => m.method === 'subagent.finished')
-  s.check('cancel aborts child and grandchild before wait resolves', cancelled.cancelled && starts.length === 2 && finishes.length === 2 && finishes.every((m) => m.params.status === 'error' && m.params.stopReason === 'aborted') && finishes[0].params.childSessionId === starts[1].params.childSessionId && finishes[1].params.childSessionId === starts[0].params.childSessionId && model.requests.length === 3)
+  s.check('cancel aborts the child before wait resolves', cancelled.cancelled && starts.length === 1 && finishes.length === 1 && finishes[0].params.status === 'error' && finishes[0].params.stopReason === 'aborted' && finishes[0].params.childSessionId === starts[0].params.childSessionId && model.requests.length === 2)
   s.check('cancel ends the parent turn as aborted', rt.frames.some((m) => event(m, 'turn/end', 'cancel') && m.params.event.data.reason.kind === 'aborted'))
   await rt.close()
   await model.close()
