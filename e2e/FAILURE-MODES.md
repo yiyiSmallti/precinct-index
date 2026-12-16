@@ -41,4 +41,6 @@
       - 会按仓库配置跑外部程序的命令（`git` 的 fsmonitor、textconv、外部 diff）不算只读。
       - 反过来，`ls`、`cat`、`grep -r`、`rg`、`find -name`、`wc`、`head` 及只由它们组成的管道不该再问，引号里的 `|`、`;`（`rg "a|b"`、`grep 'x;y'`）、引起来的通配（`find . -name '*.js'`）也不算写法可疑；PowerShell 的 `Get-ChildItem`、`Get-Content`、`Select-String` 同理。
 
+搜索工具（`glob`、`grep`）的失败方式列在 `e2e/search-tools.test.mjs` 开头：漏掉符号链接、列不出目录、把提前停下或目录不存在说成没有匹配、不能取消；报告为 `e2e/report/search-tools.json`。
+
 12–18 的端到端验证：`node e2e/subagents.test.mjs`、`node e2e/web.test.mjs`；假模型、假搜索及宿主回连服务驱动真实 Index 子进程，保留可复查的 JSON 通知和断言报告。
