@@ -12,7 +12,7 @@
 10. **`SOUL.md`、`AGENTS.md` 与第一方插件上下文缺失**。[受管理 CLI 回归](./managed-cli.test.mjs) 按 precinct-cli `providers.json` 的变量名配好六个 CLI，要求系统提示里六个技能都在。其余仍需核对：未读取 `ALCOVE_SOUL_FILE`、未拼装 `alcove:baseline`、未按需读取 `ALCOVE_PERSONAL_HOME/AGENTS.md` 及 `skills/`，或存在 `ORIEL_HOST(_TOKEN)` / `PRECINCT_*_CLI` 时漏挂工具与技能或泄露 `ORIEL_HOST_TOKEN`。
 11. **插件技能目录漏读或越权**：未读取 `ALCOVE_PLUGIN_SKILL_DIRS`（按系统路径分隔符拆分）里的技能；把 `disable-model-invocation: true` 的技能列进系统提示；同名时插件技能盖过项目或个人技能；用户输入 `/name` 时没把该技能正文和所在目录放进本轮消息，或会话恢复后丢了这段展开。跨运行时验收在 Alcove 的 `e2e/multiruntime_test.go`。
 12. **子代理上下文、路由或权限串线**：子代理误带父会话历史，忽略 `ALCOVE_DEFAULT_MODEL` 的 `{provider, model, reasoningEffort?}`，未设置时未继承当前会话路由，或绕过现有工具、只读守卫和宿主审批。无效路由须明确报错，不能偷偷回退。`ALCOVE_TOOL_MODEL` 本期尚不使用。
-13. **同步子代理的生命周期错序**：父模型提前续跑、`session/wait` 在子孙代理结束前返回、取消父会话后子孙代理继续调用模型/工具，或悬挂审批使取消无法收尾。子代理失败必须回传，不能伪装成成功。
+13. **同步子代理的生命周期错序**：父模型提前续跑、`session/wait` 在子代理结束前返回、取消父会话后子代理继续调用模型/工具，子代理缺工具时无限转派下一层，或悬挂审批使取消无法收尾。子代理失败必须回传，不能伪装成成功。
 14. **Alcove 无法关联子代理**：`subagent.started/finished` 的 parent/child session id 不一致、finished 缺最终答案或状态、通知重复/错序，或工具结果在 `started subagent <id>` 后追加答案令 `startedAgent` 解析失败。UI 标记与模型答案需分开保存，恢复会话后仍能取回答案。
 15. **搜索工具注册或请求错误**：未配置搜索仍暴露工具；Exa/Tavily 的路径、认证头、参数、结果映射与 bridge 不一致；`web_fetch` 遗漏；请求失败/非 JSON 响应被吞掉；取消不能中断网络请求。
 16. **搜索凭据泄漏**：读取后未删除 `ALCOVE_WEB_SEARCH_KEY`，导致 shell 子进程继承；HTTP 错误回显 key 到模型、事件或 stderr；抓取网页时误发搜索 key。使用本地假 provider 与假 key 验证，沿用 `ALCOVE_WEB_SEARCH.baseURL`，不调用真实服务。
