@@ -39,7 +39,7 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 
 没给过模式的会话按进程启动时的 `ALCOVE_PERMISSION`（ADR 0018 的档位：`read-only`、`ask`、`workspace`、`full`，Alcove 以外的宿主仍按档位启动 Index），没有就是 `workspace`。设置方式：`session/prompt` 的 `permissionMode` 在本条消息入队前生效；`session/permission-mode/set {sessionId, mode}` 随时切换，从下一个工具调用起生效（运行中的回合也是），返回 `{mode}`。未知模式以 `Unknown permission mode` 拒绝。环境变量 `ALCOVE_PERMISSION_MAX`（组织上限）把所有会话夹在它以内；`ALCOVE_READ_ONLY=1` 仍然优先。子代理随父会话的当前模式，但没有 `exit_plan_mode`。人选的模式（`permissionMode`、`session/permission-mode/set`）变了就写一条持久事件 `session/permission-mode/set`（`{mode}`，宿主不必显示），重启后从日志里的这两种事件恢复，不带模式的 prompt 沿用；宿主下一条 prompt 带的模式为准。插件 MCP 工具也叫 `exit_plan_mode` 时改用别名。
 
-`ALCOVE_DENY_DIRS`（按系统路径分隔符分开的绝对路径）是 bot 不能读写的文件夹，`ALCOVE_READONLY_DIRS` 是 bot 能读不能写的文件夹：Alcove 让 bot 的大脑在自己的文件夹里跑，列上所有 bot 的记忆文件夹，设置里 bot 记忆是「强制隔离」时放进前者，「互通」时放进后者。会话的工作目录（bot 自己的文件夹）照常读写，但其中又被列出的子文件夹（组织 Index 文件夹里的组织 bot）按所在的名单处理。`read`、`write`、`edit`、`glob`、`grep` 碰到不能读的文件夹（含相对路径和符号链接）直接拒绝，`glob`、`grep` 遍历时跳过；`write`、`edit` 碰到只读的文件夹也拒绝。macOS 上 `bash` 在每一档（含 `full` 和沙盒外运行）都套着禁止读写前者、禁止写后者的 sandbox-exec；别的系统上命令里直接写到前者的拒绝，直接写到后者且不是只读命令的也拒绝。
+Alcove 通过 `ALCOVE_DENY_DIRS` 和 `ALCOVE_READONLY_DIRS` 下发其他 bot 的记忆目录，分别对应「强制隔离」和「互通（只读）」。目录为按系统路径分隔符分开的绝对路径。`ALCOVE_BOT_MEMORY_HOME` 指定当前 bot 自己的记忆目录，空值表示执行者没有自己的记忆目录。它随进程固定，其中单独列出的组织 bot 子目录仍按名单保护。内置文件工具检查权限，搜索会跳过禁止读取的目录。macOS 的命令和本地 MCP 子进程也受沙盒限制。其他平台在记忆隔离生效时仅提供受控文件工具，命令和本地 MCP 子进程需要系统级沙盒支持。
 
 ## daily 引擎的会话日志文件契约
 

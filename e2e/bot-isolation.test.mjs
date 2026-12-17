@@ -152,12 +152,11 @@ test('commands: in every mode the own folder is open and another bot\'s memory i
   assert.equal(readFileSync(path.join(own, 'made.txt'), 'utf8'), 'y\n')
 })
 
-test('commands on a device without a sandbox: one naming another bot\'s memory is refused', { skip: process.platform === 'darwin' && 'macOS keeps commands out by its sandbox' }, async (t) => {
+test('commands on a device without a sandbox are refused while isolation is active', { skip: process.platform === 'darwin' && 'macOS keeps commands out by its sandbox' }, async (t) => {
   const l = layout(t)
   withEnv(t, { ALCOVE_DENY_DIRS: l.deny, ALCOVE_PERMISSION: 'full' })
   const { run } = toolsAt(path.join(l.dirs.bots, 'a'))
-  await assert.rejects(run('bash', { command: `cat ${path.join(l.dirs.bots, 'b', 'secret.txt')}` }), DENIED)
-  assert.match(await run('bash', { command: 'cat mine.txt' }), /mine/)
+  await assert.rejects(run('bash', { command: 'cat mine.txt' }), /无法为命令或插件工具隔离 bot 记忆/)
 })
 
 test('read-only memory, commands: another bot\'s memory is read in every mode, never written', { skip: nestedSandbox && 'no nested sandbox-exec here' }, async (t) => {
@@ -176,11 +175,22 @@ test('read-only memory, commands: another bot\'s memory is read in every mode, n
   assert.equal(readFileSync(path.join(other, 'secret.txt'), 'utf8'), 'secret of b')
 })
 
-test('read-only memory on a device without a sandbox: a command reading it runs, one writing it is refused', { skip: process.platform === 'darwin' && 'macOS keeps commands out by its sandbox' }, async (t) => {
+test('commands on a device without a sandbox are refused while sharing is active', { skip: process.platform === 'darwin' && 'macOS keeps commands out by its sandbox' }, async (t) => {
   const l = layout(t)
   withEnv(t, { ALCOVE_DENY_DIRS: undefined, ALCOVE_READONLY_DIRS: l.deny, ALCOVE_PERMISSION: 'full' })
   const { run } = toolsAt(path.join(l.dirs.bots, 'a'))
-  const other = path.join(l.dirs.bots, 'b', 'secret.txt')
-  assert.match(await run('bash', { command: `cat ${other}` }), /secret of b/)
-  await assert.rejects(run('bash', { command: `rm ${other}` }), READ_ONLY)
+  await assert.rejects(run('bash', { command: 'cat mine.txt' }), /无法为命令或插件工具隔离 bot 记忆/)
+})
+
+test('the launched bot memory home stays fixed when the session changes directory', async (t) => {
+  const layoutDirs = layout(t)
+  const own = path.join(layoutDirs.dirs.bots, 'a')
+  const other = path.join(layoutDirs.dirs.bots, 'b')
+  withEnv(t, { ALCOVE_DENY_DIRS: layoutDirs.deny, ALCOVE_BOT_MEMORY_HOME: own, ALCOVE_PERMISSION: 'full' })
+  const { run } = toolsAt(other)
+  await assert.rejects(run('read', { file_path: 'secret.txt' }), DENIED)
+  assert.match(await run('read', { file_path: '../a/mine.txt' }), /mine/)
+  const alias = path.join(own, 'not-yet.txt')
+  symlinkSync(path.join(other, 'not-yet.txt'), alias)
+  await assert.rejects(run('write', { file_path: alias, content: 'test' }), DENIED)
 })
