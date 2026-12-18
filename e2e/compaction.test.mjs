@@ -11,7 +11,12 @@
 //   real usage runs far above the bytes/3 estimate (screenshots, resent
 //   reasoning), so a long turn "still fits" by estimate, compaction silently
 //   does nothing and the turn ends `completed` with an empty answer at the window;
-//   a reasoning-only step cut at the length limit is taken as the answer.
+//   a reasoning-only step cut at the length limit is taken as the answer;
+//   a turn that only reads compacts again and again, each compaction trimming
+//   what it just read, and never stops (it must stop and say why, and a turn
+//   that keeps saying or doing something must not be stopped);
+//   a mid-turn summary is written without the turn's request, so it reports
+//   the request missing and sends the model to look for it.
 // Each case appends its evidence to e2e/report/compaction.md.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -491,5 +496,69 @@ test('⑨ 压缩后仍没有回答空间、或截断后始终没有回答：回�
   const kind2 = await f.turn(rpc, 'try again', null)
   end = jsonLines(f.log).findLast(e => e.type === 'turn/end')
   f.check('预算内连续被截断、续写两次仍没有回答：turn/end 是 error，不当成空回答完成', kind2 === 'error' && /长度上限/.test(end.data.reason.message), end.data.reason.message)
+  await rpc.call('shutdown')
+})
+
+// ⑩–⑪: Loom (造 bot) on 12-17 read Alcove's source for 35 minutes: 21
+// compactions in one turn, each trimming what it had just read, no reply.
+const page = (f) => writeFileSync(f.file('src.txt'), Array.from({ length: 3 }, (_, i) => `SRC-LINE-${i} ` + 'y'.repeat(1100)).join('\n'))
+const readSrc = (i, extra = {}) => ({ calls: [{ name: 'read', id: `call-${i}`, args: { file_path: 'src.txt' } }], ...extra })
+const tight = { budgetTokens: 3000, retainTokens: 1200 }
+
+test('⑩ 只读不说、反复压缩：到上限就停下这一回合并说明，不再调模型；下一条消息照常接着做', { timeout: 60000 }, async t => {
+  const f = fixture(t, '⑩ 回合原地打转')
+  page(f)
+  const reads = Array.from({ length: 40 }, (_, i) => readSrc(i + 1))
+  const rpc = await f.start({ steps: reads })
+  const kind = await f.turn(rpc, 'REDO the bot, many things are not configured', tight)
+  const events = jsonLines(f.log)
+  const end = events.findLast(e => e.type === 'turn/end')
+  f.check('turn/end 是 error，说明在原地打转、怎么接着做', kind === 'error' && /原地打转/.test(end.data.reason.message) && /再发一条消息/.test(end.data.reason.message), end.data.reason.message)
+  const inTurn = events.filter(e => e.type === 'compaction/end' && e.data.turn === 1)
+  f.check('停下前这一回合压缩了 6 次（上限），没有无限转下去', inTurn.length === 6, `${inTurn.length} 次：${inTurn.map(e => e.data.outcome).join('、')}`)
+  const steps = events.filter(e => e.type === 'assistant/message').length
+  f.check('停下后没再调模型：40 步的脚本只用了一部分', steps < 40, `${steps} 步`)
+  await rpc.call('shutdown')
+
+  // The next message, after a restart, starts a turn of its own and answers.
+  const again = await f.start({ steps: [{ text: 'next turn answered' }] })
+  const kind2 = await f.turn(again, 'just answer', tight)
+  const last = jsonLines(f.log).findLast(e => e.type === 'assistant/message')
+  f.check('下一条消息（重启后）开新回合，照常完成并回答', kind2 === 'completed' && last.data.message.content[0].text === 'next turn answered')
+  // The stopped turn's request stays with the session: verbatim in the next
+  // request, or handed to the summary model when the next turn compacts it.
+  const trace = jsonLines(f.trace)
+  const resumed = trace.filter(r => !isSummaryReq(r)).at(-1).messages.map(textOf).join('')
+  const folded = trace.filter(isSummaryReq).some(r => r.messages.map(textOf).join('').includes('主人：REDO the bot'))
+  f.check('停下的那一回合主人的原话没丢：留在新请求里，或交给了写摘要的模型', resumed.includes('REDO the bot') || folded)
+  await again.call('shutdown')
+})
+
+test('⑩ 一直有进展的长回合（边读边说）不被停下', { timeout: 60000 }, async t => {
+  const f = fixture(t, '⑩ 有进展的长回合不停')
+  page(f)
+  const reads = Array.from({ length: 24 }, (_, i) => readSrc(i + 1, i % 4 === 3 ? { say: `progress ${i}` } : {}))
+  const rpc = await f.start({ steps: [...reads, { text: 'all read' }] })
+  const kind = await f.turn(rpc, 'READ everything and report', tight)
+  const events = jsonLines(f.log)
+  const inTurn = events.filter(e => e.type === 'compaction/end' && e.data.turn === 1)
+  f.check('压缩次数超过上限', inTurn.length > 6, `${inTurn.length} 次`)
+  f.check('回合照常完成，最后回答送达', kind === 'completed' && events.findLast(e => e.type === 'assistant/message').data.message.content[0].text === 'all read')
+  await rpc.call('shutdown')
+})
+
+test('⑪ 回合中途写摘要：写摘要的模型看得到这一回合主人的原话，不会写成找不到', { timeout: 30000 }, async t => {
+  const f = fixture(t, '⑪ 摘要看得到本回合原话')
+  page(f)
+  const reads = Array.from({ length: 8 }, (_, i) => readSrc(i + 1, i % 2 ? { say: 'reading' } : {}))
+  const rpc = await f.start({ steps: [...reads, { text: 'done' }] })
+  assert.equal(await f.turn(rpc, 'REDO-AGUI many things are not configured', tight), 'completed')
+  const summaries = jsonLines(f.trace).filter(isSummaryReq)
+  const midTurn = summaries.filter(r => r.systemPrompt.includes('## 本回合进展'))
+  f.check('回合中途写了摘要', midTurn.length > 0, `${midTurn.length} 次`)
+  f.check('每个回合中途的写摘要请求都带着这一回合主人的原话，并说明它会原样保留', midTurn.every(r => {
+    const text = r.messages.map(textOf).join('')
+    return text.includes('REDO-AGUI many things are not configured') && text.includes('这一回合主人的原话')
+  }))
   await rpc.call('shutdown')
 })
