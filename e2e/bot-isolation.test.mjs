@@ -158,6 +158,9 @@ function sealed (t) {
     mkdirSync(path.dirname(f), { recursive: true })
     writeFileSync(f, body[k])
   }
+  // A plugin's server: Node resolves it by stat-ing the folders above it.
+  writeFileSync(path.join(path.dirname(files.engine), 'lib.mjs'), 'export const x = 42')
+  writeFileSync(path.join(path.dirname(files.engine), 'server.mjs'), `import { x } from './lib.mjs'\nimport { readFileSync } from 'node:fs'\nconsole.log('server up', x)\ntry { readFileSync(${JSON.stringify(files.token)}); console.log('LEAK') } catch (e) { console.log('token', e.code) }\n`)
   const reads = [path.join(l.root, 'plugins', 'daily', '1.0'), path.join(l.root, 'run', 'skills', 'k')]
   return { ...l, files, reads: reads.join(path.delimiter), pkg: reads[0] }
 }
@@ -268,6 +271,8 @@ test('sealed data folder, commands and plugin servers: the package is read, the 
       await assert.rejects(run('bash', { command: `cat ${f}`, sandbox_permissions: 'danger-full-access', justification: 't' }), /Operation not permitted/, label)
     }
     await assert.rejects(run('bash', { command: `echo x > ${l.pkg}/w.txt`, sandbox_permissions: 'danger-full-access', justification: 't' }), /Operation not permitted/, label)
+    const server = await run('bash', { command: `'${process.execPath}' ${path.join(path.dirname(l.files.engine), 'server.mjs')}`, sandbox_permissions: 'danger-full-access', justification: 't' })
+    assert.match(server, /server up 42[\s\S]*token EPERM/, label)
     if (memory === 'shared') assert.match(await run('bash', { command: `cat ${l.dirs.bots}/b/secret.txt` }), /secret of b/, label)
   }
 })

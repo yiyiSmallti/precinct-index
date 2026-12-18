@@ -1,6 +1,6 @@
 # ADR 0010 I4 · 运行时上下文与「忘掉这一天」端到端验收（Index 运行时）
 
-`node --test e2e/memory.test.mjs` · darwin/arm64 · node v24.22.1 · 2026-12-08
+`node --test e2e/memory.test.mjs` · darwin/arm64 · node v24.22.1 · 2026-12-18
 
 假模型（`e2e/model-fixture.mjs`）；运行时、RPC、工具和会话日志都是真的。「昨天」的对话由测试在首次 prompt 前写进日志（引擎接手历史的同一条路），「今天」的对话真实发生。
 
@@ -34,7 +34,7 @@
 ## 已定
 - 周报格式 OLD-DAY
 ## 经过
-### 12-07
+### 12-16
 - 昨天聊了 OLD-DAY
 ## 去哪找原文
 - history_search | user:（这段已按主人要求忘掉） | user:AFTER-FORGET）
@@ -50,7 +50,7 @@
 ## 已定
 - 无
 ## 经过
-### 12-07
+### 12-16
 - 昨天聊了 OLD-DAY
 ## 去哪找原文
 - 无）
