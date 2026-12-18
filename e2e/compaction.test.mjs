@@ -17,6 +17,8 @@
 //   that keeps saying or doing something must not be stopped);
 //   a mid-turn summary is written without the turn's request, so it reports
 //   the request missing and sends the model to look for it.
+//   the main session compacts at a fixed 128K whatever the model's window, or,
+//   with that ceiling gone, ignores the cap the owner set on the model.
 // Each case appends its evidence to e2e/report/compaction.md.
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -440,6 +442,29 @@ test('复审：上一版摘要比写摘要的模型窗口还大时，分段并�
   f.check('上一版摘要的内容分段进了请求', requests.some(r => r.messages.map(textOf).join('').includes('[之前的摘要 1/')) && requests.some(r => r.messages.map(textOf).join('').includes('事项 39')))
   f.check('压缩写成', jsonLines(f.log).findLast(e => e.type === 'compaction/end')?.data.outcome === 'summarized')
   await rpc.call('shutdown')
+})
+
+test('⑥ 主会话跟着模型窗口：1M 窗口不在 128K 处压缩，主人设的上限照样生效', { timeout: 60000 }, async t => {
+  const evidence = { name: '⑥ 主会话（style assistant）的预算跟着模型窗口和主人设的上限', checks: [] }
+  // Each turn adds about 40000 tokens: four turns pass the old fixed
+  // ceiling (0.8 × 128000 = 102400) and stay far below 0.8 × 1M.
+  const window = 1000000
+  const run = async (cap) => {
+    const f = fixture(t, evidence.name, evidence)
+    const rpc = await f.start({ steps: Array(5).fill({}) }, String(window), { ALCOVE_COMPACTION: alcoveCompaction(cap, window) })
+    for (let i = 1; i <= 5; i++) assert.equal(await f.turn(rpc, pad(`TURN-${i}`, 120000), {}), 'completed')
+    await rpc.call('shutdown')
+    const sizes = jsonLines(f.trace).filter(r => !isSummaryReq(r)).map(contextTokens)
+    return { f, sizes, starts: jsonLines(f.log).filter(e => e.type === 'compaction/start') }
+  }
+  const open = await run(0)
+  const capped = await run(128000)
+  const { f } = open
+  f.check('没设上限：上下文过了 128K 也不压缩，整段发给模型', !open.starts.length && Math.max(...open.sizes) > 128000,
+    `各次请求 ${open.sizes.join(',')} token，预算 0.8 × ${window}`)
+  f.check('设了 128K 上限：超过 0.8 × 128000 就压缩，每次请求都在预算内',
+    capped.starts.length > 0 && capped.starts.every(e => e.data.reason === 'budget') && capped.sizes.every(n => n <= 102400),
+    `ALCOVE_COMPACTION=${alcoveCompaction(128000, window)}，各次请求 ${capped.sizes.join(',')} token`)
 })
 
 // ⑦–⑨: a workspace task (no agent.compaction) under ALCOVE_COMPACTION, with a

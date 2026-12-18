@@ -112,6 +112,11 @@
 - PASS 上一版摘要的内容分段进了请求
 - PASS 压缩写成
 
+## ⑥ 主会话（style assistant）的预算跟着模型窗口和主人设的上限
+
+- PASS 没设上限：上下文过了 128K 也不压缩，整段发给模型（各次请求 40200,80205,120210,160215,200220 token，预算 0.8 × 1000000）
+- PASS 设了 128K 上限：超过 0.8 × 128000 就压缩，每次请求都在预算内（ALCOVE_COMPACTION={"auto":true,"thresholdRatio":0.1024,"retainRatio":0.02048}，各次请求 40200,80205,40269,80274,40269 token）
+
 ## ⑦ 真实用量是估算的 2.5 倍，一个回合 20 步
 
 - PASS 回合中真实用量超预算后写了摘要（compaction/end summarized）（summarized、summarized）
