@@ -2,7 +2,10 @@
 // in every permission mode. Failure modes: a file tool reaches another bot's memory directly, through a relative path
 // or a symlink; glob or grep walk into it; a command reads it, also at full access; the bot's own folder is refused; an
 // organisation's bot inside its Index's folder is open to the Index; with the list unset anything changes; with the
-// folders read-only (ALCOVE_READONLY_DIRS) another bot's memory is read but a tool or command writes it.
+// folders read-only (ALCOVE_READONLY_DIRS) another bot's memory is read but a tool or command writes it. With Alcove's
+// data folder sealed (ALCOVE_SEALED_DIRS): a brain reads the control socket's token, the owner's other conversations
+// or another plugin's package, by a tool, a walk, a symlink or a command; or loses its own plugins' packages and skills
+// (ALCOVE_READ_DIRS), or writes them; or, with memory shared, cannot read the other bots any more.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -28,8 +31,8 @@ function withEnv (t, vars) {
 
 // A data folder with two bots, Index's folder and an organisation's Index
 // holding a bot of its own, as Alcove lays them out.
-function layout (t) {
-  const root = mkdtempSync(path.join(tmpdir(), 'index-bots-'))
+function layout (t, parent = tmpdir()) {
+  const root = mkdtempSync(path.join(parent, 'index-bots-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dirs = {
     index: path.join(root, 'bot'),
@@ -135,6 +138,74 @@ test('read-only memory: another bot\'s memory is read, searched and listed, neve
   await org('write', { file_path: 'own.txt', content: 'ok' })
 })
 
+// Alcove's data folder around the bots: the control socket's token, the
+// owner's conversations with every bot, and plugins' packages and skills.
+function sealed (t) {
+  // Alone in a folder of its own, so a walk can start above it.
+  const above = mkdtempSync(path.join(tmpdir(), 'index-home-'))
+  t.after(() => rmSync(above, { recursive: true, force: true }))
+  writeFileSync(path.join(above, 'notes.json'), 'the owner\'s own secret notes')
+  const l = { ...layout(t, above), above }
+  const files = {
+    token: path.join(l.root, 'control', 'endpoint.json'),
+    chats: path.join(l.root, 'contacts', 'b.json'),
+    engine: path.join(l.root, 'plugins', 'daily', '1.0', 'engine', 'mcp.mjs'),
+    otherPlugin: path.join(l.root, 'plugins', 'other', '1.0', 'secret.txt'),
+    skill: path.join(l.root, 'run', 'skills', 'k', 'SKILL.md')
+  }
+  const body = { token: 'secret token', chats: 'secret chat with b', engine: 'engine code', otherPlugin: 'secret of other plugin', skill: 'skill body' }
+  for (const [k, f] of Object.entries(files)) {
+    mkdirSync(path.dirname(f), { recursive: true })
+    writeFileSync(f, body[k])
+  }
+  // A plugin's server: Node resolves it by stat-ing the folders above it.
+  writeFileSync(path.join(path.dirname(files.engine), 'lib.mjs'), 'export const x = 42')
+  writeFileSync(path.join(path.dirname(files.engine), 'server.mjs'), `import { x } from './lib.mjs'\nimport { readFileSync } from 'node:fs'\nconsole.log('server up', x)\ntry { readFileSync(${JSON.stringify(files.token)}); console.log('LEAK') } catch (e) { console.log('token', e.code) }\n`)
+  const reads = [path.join(l.root, 'plugins', 'daily', '1.0'), path.join(l.root, 'run', 'skills', 'k')]
+  return { ...l, files, reads: reads.join(path.delimiter), pkg: reads[0] }
+}
+
+const SEALED = /Alcove 自己的数据/
+
+test('sealed data folder: a bot reads its own folder and its plugins\' packages and skills, nothing else of Alcove\'s', async (t) => {
+  const l = sealed(t)
+  withEnv(t, { ALCOVE_DENY_DIRS: l.deny, ALCOVE_SEALED_DIRS: l.root, ALCOVE_READ_DIRS: l.reads, ALCOVE_PERMISSION: 'full' })
+  const own = path.join(l.dirs.bots, 'a')
+  const { run } = toolsAt(own)
+  assert.match(await run('read', { file_path: 'mine.txt' }), /mine/)
+  assert.match(await run('read', { file_path: l.files.engine }), /engine code/)
+  assert.match(await run('read', { file_path: l.files.skill }), /skill body/)
+  assert.match(await run('glob', { pattern: '**', path: l.pkg }), /engine\/mcp\.mjs/)
+  assert.match(await run('grep', { pattern: 'engine', path: l.pkg }), /engine code/)
+  await assert.rejects(run('read', { file_path: l.files.token }), SEALED)
+  await assert.rejects(run('read', { file_path: l.files.chats }), SEALED)
+  await assert.rejects(run('read', { file_path: l.files.otherPlugin }), SEALED)
+  await assert.rejects(run('read', { file_path: path.join(l.dirs.bots, 'b', 'secret.txt') }), DENIED)
+  await assert.rejects(run('grep', { pattern: 'secret', path: l.root }), SEALED)
+  await assert.rejects(run('glob', { pattern: '**', path: path.join(l.root, 'control') }), SEALED)
+  await assert.rejects(run('write', { file_path: path.join(l.pkg, 'w.txt'), content: 'x' }), /Alcove 自己的数据|只能看不能改|别的 bot/)
+  symlinkSync(path.join(l.root, 'control'), path.join(own, 'ctl'))
+  await assert.rejects(run('read', { file_path: 'ctl/endpoint.json' }), SEALED)
+  // A walk from above the data folder leaves all of it out, and only it.
+  const hits = await run('grep', { pattern: 'secret', path: l.above })
+  assert.match(hits, /own secret notes/)
+  assert.doesNotMatch(hits, /secret token|secret chat|secret of/)
+  assert.deepEqual((await run('glob', { pattern: '**/*.json', path: l.above })).split('\n'), ['notes.json'])
+})
+
+test('sealed data folder with memory shared: the other bots stay readable, Alcove\'s own data does not', async (t) => {
+  const l = sealed(t)
+  withEnv(t, { ALCOVE_DENY_DIRS: undefined, ALCOVE_READONLY_DIRS: l.deny, ALCOVE_SEALED_DIRS: l.root, ALCOVE_READ_DIRS: l.reads, ALCOVE_PERMISSION: 'full' })
+  const { run } = toolsAt(path.join(l.dirs.bots, 'a'))
+  assert.match(await run('read', { file_path: '../b/secret.txt' }), /secret of b/)
+  mkdirSync(path.join(l.dirs.bots, 'b', '.engine'))
+  writeFileSync(path.join(l.dirs.bots, 'b', '.engine', 'mcp.json'), 'private engine descriptor')
+  await assert.rejects(run('read', { file_path: '../b/.engine/mcp.json' }), DENIED)
+  await assert.rejects(run('write', { file_path: '../b/w.txt', content: 'x' }), READ_ONLY)
+  await assert.rejects(run('read', { file_path: l.files.token }), SEALED)
+  await assert.rejects(run('read', { file_path: l.files.chats }), SEALED)
+})
+
 // sandbox-exec cannot start inside another sandbox (a CI runner's, say).
 const nestedSandbox = process.platform !== 'darwin' ||
   spawnSync('/usr/bin/sandbox-exec', ['-p', '(version 1) (allow default)', '/usr/bin/true']).status !== 0
@@ -180,6 +251,30 @@ test('read-only memory, commands: another bot\'s memory is read in every mode, n
     assert.equal(readFileSync(path.join(own, 'made.txt'), 'utf8'), mode + '\n')
   }
   assert.equal(readFileSync(path.join(other, 'secret.txt'), 'utf8'), 'secret of b')
+})
+
+test('sealed data folder, commands and plugin servers: the package is read, the token and conversations are not', { skip: nestedSandbox && 'no nested sandbox-exec here' }, async (t) => {
+  const l = sealed(t)
+  const own = path.join(l.dirs.bots, 'a')
+  for (const [mode, memory] of [['workspace', 'deny'], ['full', 'deny'], ['full', 'shared']]) {
+    withEnv(t, memory === 'deny'
+      ? { ALCOVE_DENY_DIRS: l.deny, ALCOVE_READONLY_DIRS: undefined, ALCOVE_SEALED_DIRS: l.root, ALCOVE_READ_DIRS: l.reads, ALCOVE_PERMISSION: mode }
+      : { ALCOVE_DENY_DIRS: undefined, ALCOVE_READONLY_DIRS: l.deny, ALCOVE_SEALED_DIRS: l.root, ALCOVE_READ_DIRS: l.reads, ALCOVE_PERMISSION: mode })
+    const { run } = toolsAt(own)
+    const label = `${mode}/${memory}`
+    assert.match(await run('bash', { command: 'cat mine.txt' }), /mine/, label)
+    assert.match(await run('bash', { command: `cat ${l.files.engine}` }), /engine code/, label)
+    // danger-full-access is the profile plugin servers run under.
+    assert.match(await run('bash', { command: `cat ${l.files.engine}`, sandbox_permissions: 'danger-full-access', justification: 't' }), /engine code/, label)
+    for (const f of [l.files.token, l.files.chats, l.files.otherPlugin]) {
+      await assert.rejects(run('bash', { command: `cat ${f}` }), /Operation not permitted/, label)
+      await assert.rejects(run('bash', { command: `cat ${f}`, sandbox_permissions: 'danger-full-access', justification: 't' }), /Operation not permitted/, label)
+    }
+    await assert.rejects(run('bash', { command: `echo x > ${l.pkg}/w.txt`, sandbox_permissions: 'danger-full-access', justification: 't' }), /Operation not permitted/, label)
+    const server = await run('bash', { command: `'${process.execPath}' ${path.join(path.dirname(l.files.engine), 'server.mjs')}`, sandbox_permissions: 'danger-full-access', justification: 't' })
+    assert.match(server, /server up 42[\s\S]*token EPERM/, label)
+    if (memory === 'shared') assert.match(await run('bash', { command: `cat ${l.dirs.bots}/b/secret.txt` }), /secret of b/, label)
+  }
 })
 
 test('commands on a device without a sandbox are refused while sharing is active', { skip: process.platform === 'darwin' && 'macOS keeps commands out by its sandbox' }, async (t) => {

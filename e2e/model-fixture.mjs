@@ -49,7 +49,7 @@ const realInput = (systemPrompt, messages, scale) => Math.ceil(Buffer.byteLength
 // A step the model could not answer in: reasoning only, cut at the length limit.
 const starved = input => ({ message: { role: 'assistant', content: [{ type: 'thinking', thinking: '…' }], stopReason: 'length', usage: { input, output: 1 } } })
 
-// MODEL_SCRIPT steps: {calls?: [name | {name, args, id}], text?, error?, gate?, starve?}.
+// MODEL_SCRIPT steps: {calls?: [name | {name, args, id}], say?, text?, error?, gate?, starve?}.
 // A step with `error` fails that request; `gate` holds it until the file exists;
 // `starve` answers with reasoning only, cut at the length limit (usage.input
 // `input` if given).
@@ -85,10 +85,12 @@ export async function createLlmRegistry () {
         if (step.error) throw new Error(step.error)
         const input = script.usageScale ? realInput(systemPrompt, messages, script.usageScale) : 0
         if (step.starve || (input && input >= resolveModel().contextWindow)) return starved(step.input ?? input)
+        // `say` is text the step shows beside its calls (a progress note).
         const content = step.calls?.map(c => typeof c === 'string'
           ? { type: 'toolCall', id: 'call-' + c, name: c, arguments: { value: 'fixture' } }
           : { type: 'toolCall', id: c.id || 'call-' + c.name, name: c.name, arguments: c.args ?? {} }) ||
           [{ type: 'text', text: step.text ?? 'done' }]
+        if (step.say && step.calls) content.unshift({ type: 'text', text: step.say })
         if (step.text) onDelta?.({ type: 'text-delta', index: 0, text: step.text })
         return { message: { role: 'assistant', content, stopReason: step.calls ? 'toolUse' : 'stop', ...(input ? { usage: { input, output: 10 } } : {}) } }
       }
