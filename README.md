@@ -41,6 +41,8 @@ Index 的 stdio 方法 `session/prompt` 使用 `sessionId`、`contentBlocks`，�
 
 Alcove 通过 `ALCOVE_DENY_DIRS` 和 `ALCOVE_READONLY_DIRS` 下发其他 bot 的记忆目录，分别对应「强制隔离」和「互通（只读）」。目录为按系统路径分隔符分开的绝对路径。`ALCOVE_BOT_MEMORY_HOME` 指定当前 bot 自己的记忆目录，空值表示执行者没有自己的记忆目录。它随进程固定，其中单独列出的组织 bot 子目录仍按名单保护。内置文件工具检查权限，搜索会跳过禁止读取的目录。macOS 的命令和本地 MCP 子进程也受沙盒限制。其他平台在记忆隔离生效时仅提供受控文件工具，命令和本地 MCP 子进程需要系统级沙盒支持。
 
+bot 的大脑另有 `ALCOVE_SEALED_DIRS`（Alcove 自己的数据文件夹：各处对话、设置、控制套接字的令牌）和 `ALCOVE_READ_DIRS`（其中仍可读、不可写的文件夹：这次启动启用的插件包和插件技能）。两种记忆模式下封住的文件夹都不能读；判断一个路径时以包含它的最内层名单文件夹为准，所以封住的文件夹里列为可读的插件包、互通时其他 bot 的记忆能读，自己的文件夹照旧可读写，可读文件夹里再列出的 bot 记忆仍按名单保护。文件工具、搜索、技能加载和 macOS 上的命令、本地 MCP 子进程都按这条走。
+
 ## daily 引擎的会话日志文件契约
 
 路径为 `<home>/sessions/<encoded id>/events.jsonl`，其中 `home` 是 Index 的 `--home`。目录名保留 ASCII 字母、数字及 `._-`，其余每个 UTF-16 码元转为 `%` 加至少两位大写十六进制数，最后截取编码结果的前 140 个字符。例如 `daily:main` 对应 `daily%3Amain`。
