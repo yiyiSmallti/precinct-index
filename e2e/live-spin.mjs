@@ -55,7 +55,6 @@ const ask = async (text) => {
   await Promise.race([call('session/wait', { sessionId }), new Promise(resolve => setTimeout(resolve, 20 * 60 * 1000))])
 }
 await ask(`notes/ 文件夹里有 30 份周会记录（${notes}）。每一份都要用 read 读全文（不要用 grep 搜），读完后给我一张表：文件名、日期、结论。`)
-const firstEnd = events().filter(e => e.type === 'turn/end').at(-1)
 await ask('先只汇总 note-01 到 note-05 这五份，一份一份读，读一份说一句进度。')
 const all = events()
 await call('shutdown').catch(() => {})
