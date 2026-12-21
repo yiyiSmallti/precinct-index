@@ -41,6 +41,12 @@
       - 会按仓库配置跑外部程序的命令（`git` 的 fsmonitor、textconv、外部 diff）不算只读。
       - 反过来，`ls`、`cat`、`grep -r`、`rg`、`find -name`、`wc`、`head` 及只由它们组成的管道不该再问，引号里的 `|`、`;`（`rg "a|b"`、`grep 'x;y'`）、引起来的通配（`find . -name '*.js'`）也不算写法可疑；PowerShell 的 `Get-ChildItem`、`Get-Content`、`Select-String` 同理。
 
+21. **命令收不了尾，整个回合跟着卡死**（[`stuck-command.test.mjs`](./stuck-command.test.mjs)，报告 `e2e/report/stuck-command.json`）：命令启动的进程自立会话（测试里开的终端、守护进程），杀进程组杀不到它，它又占着输出管道。
+    - 到了 `timeout_ms` 命令已被杀掉，`bash` 仍等管道关闭，回合停在这一步（12-21 一条 10 分钟封顶的命令显示跑了 27 分钟），中途插入的消息一直送不进去。
+    - 用户点停止，回合也不结束。
+    - 命令自己早已跑完，只因留了个后台进程就一直等到超时，还把成功报成超时。
+    - 反过来，改成进程一退出就收尾，会丢掉还在管道里的最后一段输出；或者关掉管道，让留下的后台进程一写日志就死。
+
 搜索工具（`glob`、`grep`）的失败方式列在 `e2e/search-tools.test.mjs` 开头：漏掉符号链接、列不出目录、把提前停下或目录不存在说成没有匹配、不能取消；报告为 `e2e/report/search-tools.json`。
 
 12–18 的端到端验证：`node e2e/subagents.test.mjs`、`node e2e/web.test.mjs`；假模型、假搜索及宿主回连服务驱动真实 Index 子进程，保留可复查的 JSON 通知和断言报告。
