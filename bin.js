@@ -22,4 +22,4 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-startIndexServer({ homeDir, version: pkg.version })
+startIndexServer({ homeDir, version: pkg.version, isolatedTask: args.includes('--isolated-task') })
