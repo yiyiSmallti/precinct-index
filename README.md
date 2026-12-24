@@ -6,6 +6,24 @@ Precinct 系列组件之一，总览与跨项目协议见 [precinct-charter](htt
 
 许可：MIT。
 
+在 Alcove 启动的 `--isolated-task` 中，使用 `render_html` 以真实浏览器离线打开任务内的 HTML，执行一组操作并保存 PNG。每次调用从新浏览器环境开始，页面、静态资源和截图都限定在当前工作区。宽高默认 1440 × 900，各为 1 到 4096 像素。可以用 `read` 查看截图。只读和计划模式禁止保存，确认模式沿用文件写入审批。
+
+```json
+{
+  "page": "demo/index.html",
+  "output": "截图/详情.png",
+  "width": 1280,
+  "height": 720,
+  "steps": [
+    {"action": "click", "value": "#menu"},
+    {"action": "click_text", "value": "订单详情"},
+    {"action": "wait_for", "value": "dialog[open]"}
+  ]
+}
+```
+
+点击会打开新窗口时，在这一步加入 `"popup": true`。等待异步内容优先用 `wait_for` 指定 CSS 选择器，也可用 `{"action":"wait_ms","value":"300"}` 等待指定毫秒数。
+
 Index 提供同步 `subagent({prompt})`：独立上下文，共用内置工具与审批路径（不暴露插件 MCP 工具，也不能再派子代理），完成后才把答案交回父模型。子代理使用 `ALCOVE_DEFAULT_MODEL` 的 `{provider, model, reasoningEffort?}`；未设置时继承会话路由。`session/wait` 等待子代理结束，宿主 `session.cancel` 会取消子代理及待决审批。
 
 设置 `ALCOVE_WEB_SEARCH={"provider":"alcove-exa"|"alcove-tavily","baseURL":"…"}`（搜索 API）或 `{"provider":"deepseek-official"|"alcove-model-responses","baseURL":"…/v1","model":"…"}`（用会联网搜索的模型：Anthropic Messages 的 web_search 工具或 OpenAI Responses 的 web_search 工具）和 `ALCOVE_WEB_SEARCH_KEY` 后提供 `web_search({queries:[…]})`、`web_fetch({url})`。key 在启动时从环境删除，不传给 shell 子进程；`baseURL` 可指向本地假 provider。未配置或缺 key 时不注册这两个工具。

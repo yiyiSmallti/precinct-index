@@ -18,3 +18,27 @@ test('host-sandboxed shell retains approval and read-only boundaries', async (t)
     delete process.env.ISOLATION_TEST_SECRET
   }
 })
+
+test('render_html is isolated-only and honors file permissions and cancellation', async () => {
+  const args = { page: 'demo/index.html', output: 'shots/menu.png', width: 1280, height: 720, steps: [{ action: 'click_text', value: '菜单' }] }
+  const signal = new AbortController().signal
+  let calls = 0
+  const bridge = {
+    approve: async () => 'rejected',
+    async renderHtml (options, abort) {
+      assert.deepEqual(options, args)
+      assert.equal(abort, signal)
+      calls++
+      return { output: options.output }
+    }
+  }
+  const find = isolatedTask => createBuiltinTools({ getCwd: process.cwd, bridge, isolatedTask }).find(t => t.name === 'render_html')
+  assert.equal(find(false), undefined)
+  const tool = find(true)
+  for (const mode of ['read-only', 'plan', 'ask']) await assert.rejects(tool.execute(args, { mode }))
+  await assert.rejects(tool.execute({ ...args, page: '../other/a.html' }, { mode: 'workspace' }))
+  await assert.rejects(tool.execute({ ...args, output: '/tmp/other.png' }, { mode: 'full' }))
+  assert.equal(calls, 0)
+  assert.equal(JSON.parse(await tool.execute(args, { mode: 'workspace', signal })).output, args.output)
+  assert.equal(calls, 1)
+})
